@@ -58,5 +58,12 @@
   "idfm.oldest_update": "Actualisé à partir de {time}",
   "idfm.whole1": "Vue ligne du favori 1",
   "idfm.whole2": "Vue ligne du favori 2",
-  "idfm.whole3": "Vue ligne du favori 3"
+  "idfm.whole3": "Vue ligne du favori 3",
+  "idfm.mode_metro": "Métro",
+  "idfm.mode_rer": "RER",
+  "idfm.mode_train": "Train",
+  "idfm.mode_tram": "Tram",
+  "idfm.mode_bus": "Bus",
+  "idfm.mode_cableway": "Téléphérique",
+  "idfm.mode_funicular": "Funiculaire"
 }

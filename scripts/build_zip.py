@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("dashhub.json", "plugin.py", "widget.js", "widget.css", "locales/fr.json",
+FILES = ("dashhub.json", "plugin.py", "widget.js", "widget.css", "line-catalog.json", "locales/fr.json",
          "locales/en.json", "README.md", "LICENSE")
 out = ROOT / "dist" / "dashhub-idfm.zip"
 out.parent.mkdir(exist_ok=True)

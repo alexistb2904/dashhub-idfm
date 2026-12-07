@@ -58,5 +58,12 @@
   "idfm.oldest_update": "Oldest update {time}",
   "idfm.whole1": "Line board for favourite 1",
   "idfm.whole2": "Line board for favourite 2",
-  "idfm.whole3": "Line board for favourite 3"
+  "idfm.whole3": "Line board for favourite 3",
+  "idfm.mode_metro": "Metro",
+  "idfm.mode_rer": "RER",
+  "idfm.mode_train": "Train",
+  "idfm.mode_tram": "Tram",
+  "idfm.mode_bus": "Bus",
+  "idfm.mode_cableway": "Cable car",
+  "idfm.mode_funicular": "Funicular"
 }

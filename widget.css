@@ -58,16 +58,6 @@
 .dh-idfm-rows li:first-child { padding-top: .13rem; }
 .dh-idfm-rows .dh-idfm-dest, .dh-idfm-dest strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dh-idfm small { display: block; font-size: .74rem; line-height: 1.28; }
-.dh-idfm-route {
-  display: inline-grid;
-  place-items: center;
-  min-width: 1.6rem;
-  padding: .12rem .25rem;
-  border-radius: .26rem;
-  background: color-mix(in srgb,currentColor 13%,transparent);
-  font-size: .75rem;
-  font-weight: 740;
-}
 .dh-idfm-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dh-idfm-compare li { grid-template-columns: minmax(0, 1fr) auto; }
 .dh-idfm-compare strong { display: block; }
@@ -97,5 +87,49 @@
   .dh-idfm-status { gap: .28rem; }
   .dh-idfm-status svg { width: .95rem; height: .95rem; }
   .dh-idfm-rows li { gap: .25rem; font-size: .77rem; }
-  .dh-idfm-route { min-width: 0; font-size: .68rem; }
+}
+
+.dh-idfm .dh-idfm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .22rem;
+  color: var(--text, inherit);
+  font-size: .73rem;
+  line-height: 1;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.dh-idfm-badge svg { flex: 0 0 auto; }
+.dh-idfm .dh-idfm-index {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 1.33rem;
+  max-inline-size: 6rem;
+  overflow: hidden;
+  block-size: 1.3rem;
+  padding-inline: .24rem;
+  border-radius: .26rem;
+  background: var(--dh-line-bg, var(--dh-divider));
+  color: var(--dh-line-fg, var(--text, inherit));
+  font-weight: 750;
+}
+.dh-idfm-badge[data-mode=metro] .dh-idfm-index,
+.dh-idfm-badge[data-mode=rer] .dh-idfm-index { border-radius: 1rem; }
+.dh-idfm .dh-idfm-line-name {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  min-width: 0;
+}
+.dh-idfm-header { align-items: center; }
+.dh-idfm .dh-idfm-line-name > span:not(.dh-idfm-badge) {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dh-idfm-line-name > .dh-idfm-badge { flex: 0 0 auto; }
+@container (max-width: 155px) {
+  .dh-idfm-badge svg { inline-size: .75rem; block-size: .75rem; }
+  .dh-idfm .dh-idfm-index { min-inline-size: 1.13rem; block-size: 1.15rem; }
 }

@@ -65,6 +65,14 @@ def route_timetable():
 
 
 class Parsing(unittest.TestCase):
+    def test_line_identities_follow_provider_ids_not_names(self):
+        self.assertEqual(p.line_identity(LINE), ["1", "metro", "ffbe00", "000000"])
+        self.assertEqual(p.line_identity("line:IDFM:c01742")[:3], ["A", "rer", "ff1400"])
+        self.assertEqual(p.line_identity("IDFM:C01736")[:3], ["N", "train", "00a092"])
+        self.assertIsNone(p.line_identity("1"))
+        self.assertIsNone(p.line_identity("STIF:Line::C999999:"))
+        self.assertGreater(len(p.LINE_CATALOG), 2000)
+
     def test_departures_select_and_sort(self):
         data = timetable(visit("Château de Vincennes",120), visit("La Défense",180),
                          visit("La Défense",60,False), visit("La Défense",5,status="cancelled"),

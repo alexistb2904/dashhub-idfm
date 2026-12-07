@@ -31,6 +31,18 @@ See your next Métro, RER, train, tram or bus on a Nest Hub, phone or any DashHu
 4. Optionally enter a route reference (`STIF:Line::C…:`) to filter departures and enable service updates. To show one direction, enter part of its terminal name.
 5. Add a widget to a page and select a favourite. To populate **Line departures**, turn on **Line board for favourite** and provide a route reference; a stop reference is not required for line-only widgets. Disruption notifications are off by default. Existing messages don't trigger a notification when the extension starts.
 
+## Line badges
+
+Line badges distinguish Métro, RER, Transilien and other trains, tram, bus, cable car, and funicular. The badge shows the route's number or letter in its official colour; the vehicle pictogram is drawn by this extension, not an operator logo. Service status keeps its own icon and colour. Unknown routes retain a neutral label when the timetable provides one.
+
+The bundled [line catalogue](line-catalog.json) is a local snapshot of the Île-de-France Mobilités [public line reference dataset](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/referentiel-des-lignes) (retrieved 2026-12-07, [ODbL 1.0, French version](https://opendatacommons.org/licenses/odbl/1-0/)). The extracted data is also available under ODbL 1.0, separately from the extension code. DashHub does not fetch pictures or call another API to render these badges.
+
+To refresh the snapshot, download the dataset JSON and run:
+
+```sh
+python scripts/build_line_catalog.py referentiel-des-lignes.json line-catalog.json
+```
+
 ## Data and privacy
 
 - Per-stop departures come from [StopMonitoring](https://prim.iledefrance-mobilites.fr/fr/apis/idfm-ivtr-requete_unitaire), whole-line departures from [Line query](https://prim.iledefrance-mobilites.fr/fr/apis/idfm-ivtr-requete_ligne), and service updates from [GeneralMessage](https://prim.iledefrance-mobilites.fr/fr/apis/idfm-ivtr-info_trafic). Data: Île-de-France Mobilités / PRIM, under the [Mobility License](https://prim.iledefrance-mobilites.fr/fr/licences).

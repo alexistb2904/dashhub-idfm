@@ -10,6 +10,7 @@ import unicodedata
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from pathlib import Path
 
 import aiohttp
 from dashhub.api import Plugin, action, field, preset
@@ -19,6 +20,25 @@ INTERVAL = 300
 MAX_BODY = 2 * 1024 * 1024
 STOP = re.compile(r"STIF:Stop(?:Area:SP|Point:Q):[0-9]{1,14}:")
 LINE = re.compile(r"STIF:Line::[A-Za-z0-9_-]{1,30}:")
+
+
+LINE_ID = re.compile(r"(?:STIF:Line::|(?:line:)?IDFM:)?(C[0-9]{1,10}):?", re.IGNORECASE)
+
+
+def load_line_catalog():
+    try:
+        data = json.loads(Path(__file__).with_name("line-catalog.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+LINE_CATALOG = load_line_catalog()
+
+
+def line_identity(ref):
+    match = LINE_ID.fullmatch(ref.strip())
+    return LINE_CATALOG.get(match[1].upper()) if match else None
 
 
 def obj(x):
@@ -321,7 +341,7 @@ class IDFM(Plugin):
                 slot = {"name": name[:70], "departures": [], "traffic": [], "updated": None,
                         "traffic_updated": None, "status": "unconfigured", "traffic_status": "no_line",
                         "disrupted": False, "minutes": None}
-                slot.update(line_ref=line, line_updated=None, line_status="line_disabled", line_board=[],
+                slot.update(line_ref=line, identity=line_identity(line), line_updated=None, line_status="line_disabled", line_board=[],
                             service_status="unknown", direction=direction[:90])
                 slots[str(i)] = slot
                 if not stop and not line:
@@ -341,7 +361,9 @@ class IDFM(Plugin):
                         filtered = [row for row in raw if (not line or row["line_ref"].rstrip(":") == line.rstrip(":").casefold())
                                     and (not direction or fold(direction) in fold(row["destination"]))
                                     and row["at"] >= now - 20]
-                        slot["departures"] = [{k:v for k,v in row.items() if k != "line_ref"} for row in filtered[:6]]
+                        slot["departures"] = [{**{k: v for k, v in row.items() if k != "line_ref"},
+                                               "identity": line_identity(row["line_ref"] or line)}
+                                              for row in filtered[:6]]
                         if filtered and not error:
                             slot["status"] = "ok"
                             slot["minutes"] = max(0, math.ceil((filtered[0]["at"] - now) / 60))

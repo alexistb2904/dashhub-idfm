@@ -27,11 +27,11 @@ def stamp(t):
 async def fake(http, key, product, params):
     assert key == "fixture-only"
     now = time.time()
-    line = params.get("LineRef", {"STIF:StopArea:SP:90001:":"STIF:Line::C01374:", "STIF:StopArea:SP:90002:":"STIF:Line::C01375:"}.get(params.get("MonitoringRef"),"STIF:Line::C01371:"))
+    line = params.get("LineRef", {"STIF:StopArea:SP:90001:":"STIF:Line::C01742:", "STIF:StopArea:SP:90002:":"STIF:Line::C01743:"}.get(params.get("MonitoringRef"),"STIF:Line::C01371:"))
     stop = params.get("MonitoringRef", "")
     if product == "general-message":
         items = []
-        if line != "STIF:Line::C01374:":
+        if line != "STIF:Line::C01742:":
             items = [{"InfoMessageIdentifier":{"value":line},
                       "InfoChannelRef":{"value":"Perturbation" if line.endswith("371:") else "Information"},
                       "ValidUntilTime":stamp(now+3600),
@@ -47,10 +47,10 @@ async def fake(http, key, product, params):
         kind, payload = "EstimatedTimetableDelivery", {"EstimatedJourneyVersionFrame":[{"EstimatedVehicleJourney":[journey]}]}
     else:
         offset = 0 if stop.endswith("42587:") else 125 if stop.endswith("90001:") else 280
-        items = [{"MonitoredVehicleJourney":{"LineRef":{"value":line},
-                  "PublishedLineName":[{"value":"M1"}], "DestinationName":[{"value":"La Défense"}],
+        rows = [(line, {"C01742": "Cergy-le-Haut", "C01743": "Robinson"}.get(line.split(":")[-2], "La Défense"))] * 3
+        items = [{"MonitoredVehicleJourney":{"LineRef":{"value":route}, "DestinationName":[{"value":destination}],
                   "MonitoredCall":{("ExpectedDepartureTime" if i < 2 else "AimedDepartureTime"):stamp(now+delay+offset)}}}
-                  for i,delay in enumerate((105,345,575))]
+                  for i,(delay,(route,destination)) in enumerate(zip((105,345,575), rows))]
         kind, payload = "StopMonitoringDelivery", {"MonitoredStopVisit":items}
     return {"Siri":{"ServiceDelivery":{kind:[{"Status":True,**payload}]}}}
 
@@ -74,12 +74,12 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
     folder = root / "extensions/idfm"
     folder.mkdir(parents=True)
     (root / "plugins").mkdir()
-    for name in ("plugin.py","dashhub.json","widget.js","widget.css"):
+    for name in ("plugin.py","dashhub.json","widget.js","widget.css","line-catalog.json"):
         shutil.copyfile(EXT / name, folder / name)
     shutil.copytree(EXT / "locales", folder / "locales")
-    (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:","direction1":"la defense",
-        "name2":"Concorde","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01374:",
-        "name3":"Gare de Lyon","stop3":"STIF:StopArea:SP:90002:","line3":"STIF:Line::C01375:"}))
+    (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:",
+        "name2":"Châtelet–Les Halles","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01742:",
+        "name3":"Saint-Michel–Notre-Dame","stop3":"STIF:StopArea:SP:90002:","line3":"STIF:Line::C01743:"}))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port=sock.getsockname()[1]
@@ -115,6 +115,7 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 p.goto(base+"/?pages=demo")
                 expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible(timeout=22000)
                 expect(p.locator(".dh-idfm--departures li")).to_have_count(3)
+                expect(p.locator(".dh-idfm--departures [aria-label='Metro 1']")).to_have_count(3)
                 expect(p.locator(".dh-idfm--departures").get_by_text("Scheduled")).to_be_visible()
                 expect(p.locator(".dh-idfm--departures").get_by_text("2 min")).to_be_visible()
                 expect(p.locator(".dh-idfm--traffic").get_by_text("Planned works",exact=False)).to_be_visible()
@@ -150,6 +151,10 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 assert p.locator(".dh-idfm").evaluate_all("(boards) => boards.every(el=>el.scrollWidth <= el.clientWidth + 1)")
                 p.screenshot(path=str(OUT/"status-compact-test.jpg"), quality=87, animations="disabled",
                              clip={"x":0,"y":0,"width":760,"height":169})
+                for badge, expected in (("Metro 1", "rgb(255, 190, 0)"), ("RER A", "rgb(255, 20, 0)"), ("RER B", "rgb(60, 145, 220)")):
+                    icon = p.locator(".dh-idfm--status").get_by_role("img", name=badge, exact=True)
+                    expect(icon).to_be_visible()
+                    expect(icon.locator(".dh-idfm-index")).to_have_css("background-color", expected)
                 assert not errors, errors
                 print("PASS: six real DashHub widgets, the light/dark switch, three distinct status glyphs and colours, compact layout")
         except Exception:
