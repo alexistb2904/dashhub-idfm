@@ -276,9 +276,7 @@ class IDFM(Plugin):
                     lambda data: departures(data, now), now)
                 slot["status"] = error or "empty"
                 if record:
-                    # Base cache is shared across directions/lines, including multiple widgets.
                     slot["updated"], raw = record
-                    # Refilter the retained result using full provider codes if configured.
                     filtered = [row for row in raw if (not line or row["line_ref"].rstrip(":") == line.rstrip(":").casefold())
                                 and (not direction or fold(direction) in fold(row["destination"]))
                                 and row["at"] >= now - 20]

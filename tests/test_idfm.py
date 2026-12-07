@@ -152,7 +152,7 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         with patch.object(p.time,"time",return_value=NOW):
             await ext.poll()
             self.assertEqual(ext.notifications,[])
-            ext._gate.clear() # Advance the provider polling gate without a five-minute wait.
+            ext._gate.clear()
             state=await ext.poll()
             await ext.poll()
         self.assertTrue(state["slots"]["1"]["disrupted"])
