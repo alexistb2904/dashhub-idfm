@@ -86,6 +86,10 @@ class Parsing(unittest.TestCase):
         with self.assertRaises(p.PrimError):
             p.departures({},NOW)
         self.assertEqual(p.departures(timetable(),NOW),[])
+    def test_plain_decodes_once_and_handles_quoted_tag_attributes(self):
+        self.assertEqual(p.plain('<p title="1 > 0">Travaux &amp; retard</p><!-- note -->'), "Travaux & retard")
+        self.assertEqual(p.plain("A &lt; B &amp;lt; C"), "A < B &lt; C")
+
     def test_messages_expire_and_keep_text_not_markup(self):
         data=wrap("GeneralMessageDelivery","InfoMessage",
                   [alert("one","<p>Travaux &amp; retard</p>"), alert("old","Expiré",NOW-1)])

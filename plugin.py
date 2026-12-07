@@ -1,7 +1,6 @@
 """DashHub extension: departures and traffic messages from IDFM PRIM."""
 import asyncio
 import hashlib
-import html
 import json
 import math
 import re
@@ -9,7 +8,7 @@ import time
 import unicodedata
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from html.parser import HTMLParser
+from html import unescape
 from pathlib import Path
 
 import aiohttp
@@ -75,20 +74,11 @@ def timestamp(x):
         return None
 
 
-class Plain(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-
-    def handle_data(self, data):
-        self.parts.append(data)
+MARKUP = re.compile(r"""<!--[\s\S]*?-->|</?[A-Za-z][A-Za-z0-9:-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>""")
 
 
 def plain(x, limit=280):
-    p = Plain()
-    p.feed(val(x)[:4096])
-    p.close()
-    return " ".join(html.unescape(" ".join(p.parts)).split())[:limit]
+    return " ".join(unescape(MARKUP.sub(" ", val(x)[:4096])).split())[:limit]
 
 
 class PrimError(Exception):
