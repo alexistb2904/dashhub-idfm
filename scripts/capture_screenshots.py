@@ -77,9 +77,10 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
     folder = root / "extensions/idfm"
     folder.mkdir(parents=True)
     (root / "plugins").mkdir()
-    for name in ("plugin.py","dashhub.json","widget.js","widget.css","line-catalog.json"):
+    for name in ("plugin.py","dashhub.json","widget.js","widget.css","line-catalog.json","line-details.json.gz"):
         shutil.copyfile(EXT / name, folder / name)
     shutil.copytree(EXT / "locales", folder / "locales")
+    shutil.copytree(EXT / "stop-catalog", folder / "stop-catalog")
     (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:",
         "name2":"Châtelet–Les Halles","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01742:",
         "name3":"Saint-Michel–Notre-Dame","stop3":"STIF:StopArea:SP:90002:","line3":"STIF:Line::C01743:"}))
@@ -99,7 +100,10 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
     (root / "deck.json").write_text(json.dumps({"pages":[
         dict(id="demo",name="Commute",icon="clock",cols=10,rows=6,widgets=widgets),
         dict(id="signals",name="Service signals",icon="alert",cols=10,rows=6,widgets=signals),
-        dict(id="portrait",name="Mobile commute",icon="clock",cols=6,rows=12,widgets=portrait)],
+        dict(id="portrait",name="Mobile commute",icon="clock",cols=6,rows=12,widgets=portrait),
+        dict(id="picker",name="Line picker",icon="clock",cols=10,rows=6,widgets=[
+            dict(id="picker-status",type="idfm.status",x=0,y=0,w=8,h=6),
+            dict(id="picker-stop",type="idfm.next",x=8,y=0,w=8,h=6)])],
         "theme":{"accent":"#913744"},"idle":{"seconds":0,"level":1}}))
     with open(root/"output.log","w+") as log:
         proc=subprocess.Popen([sys.executable,"-c",code],cwd=CORE,stdout=log,stderr=log,
@@ -149,55 +153,87 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                             p.screenshot(path=str(OUT/"dashboard-portrait-test.jpg"), quality=86, animations="disabled")
                         print(f"PASS {theme} {width}x{height}", flush=True)
 
-                p.goto(base+"/?pages=demo")
-                expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible(timeout=22000)
-                expect(p.locator(".dh-idfm--departures li")).to_have_count(3)
-                expect(p.locator(".dh-idfm--departures [aria-label='Metro 1']")).to_have_count(3)
-                expect(p.locator(".dh-idfm--departures").get_by_text("Scheduled")).to_be_visible()
-                expect(p.locator(".dh-idfm--departures").get_by_text("Due", exact=True)).to_be_visible()
-                expect(p.locator(".dh-idfm--departures").get_by_text("3 min", exact=True)).to_be_visible()
-                expect(p.locator(".dh-idfm--traffic").get_by_text("Planned works",exact=False)).to_be_visible()
-                expect(p.locator(".dh-idfm--stops li")).to_have_count(3)
-                expect(p.locator(".dh-idfm--status [data-status=disrupted]")).to_be_visible()
-                assert p.locator(".dh-idfm footer").first.inner_text().startswith("Updated")
-                assert not p.locator(".dh-idfm").first.inner_text().count("Source")
-                p.screenshot(path=str(OUT/"dashboard-dark-test.jpg"), quality=86, animations="disabled")
-                dark = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
-                resize_matrix("dark")
-                p.set_viewport_size({"width":1024,"height":600})
+                if "--picker-only" not in sys.argv:
+                    p.goto(base+"/?pages=demo")
+                    expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible(timeout=22000)
+                    expect(p.locator(".dh-idfm--departures li")).to_have_count(3)
+                    expect(p.locator(".dh-idfm--departures [aria-label='Metro 1']")).to_have_count(3)
+                    expect(p.locator(".dh-idfm--departures").get_by_text("Scheduled")).to_be_visible()
+                    expect(p.locator(".dh-idfm--departures").get_by_text("Due", exact=True)).to_be_visible()
+                    expect(p.locator(".dh-idfm--departures").get_by_text("3 min", exact=True)).to_be_visible()
+                    expect(p.locator(".dh-idfm--traffic").get_by_text("Planned works",exact=False)).to_be_visible()
+                    expect(p.locator(".dh-idfm--stops li")).to_have_count(3)
+                    expect(p.locator(".dh-idfm--status [data-status=disrupted]")).to_be_visible()
+                    assert p.locator(".dh-idfm footer").first.inner_text().startswith("Updated")
+                    assert not p.locator(".dh-idfm").first.inner_text().count("Source")
+                    p.screenshot(path=str(OUT/"dashboard-dark-test.jpg"), quality=86, animations="disabled")
+                    dark = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
+                    resize_matrix("dark")
+                    p.set_viewport_size({"width":1024,"height":600})
 
-                p.goto(base+"/edit")
-                expect(p.locator(".ed-grid")).to_be_visible(timeout=12000)
-                p.get_by_role("button", name="Settings", exact=True).click()
-                p.get_by_role("tab", name="Appearance", exact=True).click()
-                p.get_by_role("radio", name="Light", exact=True).click()
-                expect(p.locator("html[data-light]")).to_be_attached()
-                p.keyboard.press("Escape")
+                    p.goto(base+"/edit")
+                    expect(p.locator(".ed-grid")).to_be_visible(timeout=12000)
+                    p.get_by_role("button", name="Settings", exact=True).click()
+                    p.get_by_role("tab", name="Appearance", exact=True).click()
+                    p.get_by_role("radio", name="Light", exact=True).click()
+                    expect(p.locator("html[data-light]")).to_be_attached()
+                    p.keyboard.press("Escape")
+                    expect(p.locator(".save.saved")).to_be_attached()
+                    p.goto(base+"/?pages=demo")
+                    expect(p.locator("html[data-light]")).to_be_attached()
+                    expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible()
+                    light = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
+                    assert dark != light
+                    p.screenshot(path=str(OUT/"dashboard-light-test.jpg"), quality=86, animations="disabled")
+
+                    resize_matrix("light")
+                    p.set_viewport_size({"width":760,"height":430})
+                    p.goto(base+"/?pages=signals")
+                    expect(p.locator(".dh-idfm-status[data-status=notices]")).to_be_visible(timeout=14000)
+                    expect(p.locator(".dh-idfm-status[data-status=clear]")).to_be_visible()
+                    expect(p.locator(".dh-idfm-status[data-status=disrupted]")).to_be_visible()
+                    assert p.locator(".dh-idfm-status svg path").evaluate_all("(paths) => new Set(paths.map(p => p.getAttribute('d'))).size") == 3
+                    assert p.locator(".dh-idfm-status").evaluate_all("(nodes) => new Set(nodes.map(n => getComputedStyle(n).color)).size") == 3
+                    assert p.locator(".dh-idfm").evaluate_all("(boards) => boards.every(el=>el.scrollWidth <= el.clientWidth + 1)")
+                    p.screenshot(path=str(OUT/"status-compact-test.jpg"), quality=87, animations="disabled",
+                                 clip={"x":0,"y":0,"width":760,"height":169})
+                    for badge, expected in (("Metro 1", "rgb(255, 190, 0)"), ("RER A", "rgb(255, 20, 0)"), ("RER B", "rgb(60, 145, 220)")):
+                        icon = p.locator(".dh-idfm--status").get_by_role("img", name=badge, exact=True)
+                        expect(icon).to_be_visible()
+                        expect(icon.locator(".dh-idfm-index")).to_have_css("background-color", expected)
+                p.set_viewport_size({"width":1280,"height":800})
+                p.goto(base + "/edit")
+                p.get_by_role("button", name="Line picker", exact=True).click()
+                p.locator(".ed-tile").first.click()
+                inspector = p.locator(".ed-right")
+                add = inspector.locator(".field").filter(has=p.get_by_text("Lines", exact=True)).get_by_role("button", name="Add", exact=True)
+                for label in ("Métro 1", "RER A"):
+                    add.click()
+                    lookup = p.get_by_role("textbox", name="Search the list", exact=True)
+                    lookup.fill(label)
+                    p.get_by_role("option").filter(has=p.locator(".select-text").and_(p.get_by_text(label, exact=True))).click(timeout=5000)
+                expect(inspector.get_by_role("button", name="Remove Métro 1")).to_be_visible()
+                expect(inspector.get_by_role("button", name="Remove RER A")).to_be_visible()
                 expect(p.locator(".save.saved")).to_be_attached()
-                p.goto(base+"/?pages=demo")
-                expect(p.locator("html[data-light]")).to_be_attached()
-                expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible()
-                light = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
-                assert dark != light
-                p.screenshot(path=str(OUT/"dashboard-light-test.jpg"), quality=86, animations="disabled")
-
-                resize_matrix("light")
-                p.set_viewport_size({"width":760,"height":430})
-                p.goto(base+"/?pages=signals")
-                expect(p.locator(".dh-idfm-status[data-status=notices]")).to_be_visible(timeout=14000)
-                expect(p.locator(".dh-idfm-status[data-status=clear]")).to_be_visible()
-                expect(p.locator(".dh-idfm-status[data-status=disrupted]")).to_be_visible()
-                assert p.locator(".dh-idfm-status svg path").evaluate_all("(paths) => new Set(paths.map(p => p.getAttribute('d'))).size") == 3
-                assert p.locator(".dh-idfm-status").evaluate_all("(nodes) => new Set(nodes.map(n => getComputedStyle(n).color)).size") == 3
-                assert p.locator(".dh-idfm").evaluate_all("(boards) => boards.every(el=>el.scrollWidth <= el.clientWidth + 1)")
-                p.screenshot(path=str(OUT/"status-compact-test.jpg"), quality=87, animations="disabled",
-                             clip={"x":0,"y":0,"width":760,"height":169})
-                for badge, expected in (("Metro 1", "rgb(255, 190, 0)"), ("RER A", "rgb(255, 20, 0)"), ("RER B", "rgb(60, 145, 220)")):
-                    icon = p.locator(".dh-idfm--status").get_by_role("img", name=badge, exact=True)
-                    expect(icon).to_be_visible()
-                    expect(icon.locator(".dh-idfm-index")).to_have_css("background-color", expected)
+                expect(p.locator(".ed-tile .dh-idfm-group")).to_have_count(2, timeout=10000)
+                p.screenshot(path=str(OUT/"widget-settings-test.jpg"), quality=86, animations="disabled")
+                p.locator(".ed-tile").nth(1).click()
+                inspector.get_by_role("textbox", name="Search for a stop", exact=True).fill("Chatelet")
+                stop_field = inspector.locator(".field").filter(has=p.get_by_text("Stop", exact=True))
+                expect(stop_field.get_by_role("button", name="Stop", exact=True)).to_contain_text("Choose", timeout=5000)
+                stop_field.get_by_role("button", name="Stop", exact=True).click(timeout=5000)
+                p.get_by_role("option", name="Châtelet · Paris", exact=False).first.click()
+                expect(stop_field.get_by_role("button", name="Stop", exact=True)).to_contain_text("Châtelet · Paris", timeout=5000)
+                expect(p.locator(".save.saved")).to_be_attached()
+                p.goto(base + "/?pages=picker")
+                expect(p.locator(".dh-idfm-group")).to_have_count(2, timeout=10000)
+                expect(p.locator(".dh-idfm-group").get_by_text("Disruption reported")).to_be_visible(timeout=14000)
+                expect(p.locator(".dh-idfm-group").get_by_text("No disruptions reported")).to_be_visible()
+                expect(p.locator(".dh-idfm--next .dh-idfm-time")).to_be_visible()
+                print("PASS: live editor picked and saved lines and an accent-insensitive stop search", flush=True)
                 assert not errors, errors
-                print("PASS: six widgets, three countdown tones, service states and both themes at 13 viewport sizes")
+                if "--picker-only" not in sys.argv:
+                    print("PASS: six widgets, three countdown tones, service states and both themes at 13 viewport sizes")
         except Exception:
             log.seek(0)
             print(log.read()[-6000:], file=sys.stderr)

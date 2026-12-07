@@ -102,13 +102,70 @@ function Departures({ rows, stamp, stale }) {
   </ul>`;
 }
 
+function RouteGroups({ entries, variant, stamp }) {
+  const whole = variant === "line";
+  const values = entries.map(([,slot]) => whole ? slot.line_updated : slot.traffic_updated).filter((at) => fresh(at, stamp));
+  return html`<div class=${"dh-idfm dh-idfm--groups dh-idfm--" + variant}>
+    <${Heading} title=${t("idfm." + variant)} />
+    <div class="dh-idfm-groups" tabindex="0" aria-label=${t("idfm." + variant)}>
+      ${entries.map(([key, slot]) => {
+        const updated = whole ? slot.line_updated : slot.traffic_updated;
+        const status = whole ? slot.line_status : slot.traffic_status;
+        const current = fresh(updated, stamp);
+        const healthy = current && ["ok", "empty"].includes(status);
+        const messages = current ? slot.traffic.filter((r) => r.until == null || r.until >= stamp) : [];
+        const stops = whole && current ? slot.line_board.map((stop) => ({
+          ...stop, next: upcoming(stop.departures, stamp)[0]
+        })).filter((stop) => stop.next) : [];
+        const severity = healthy ? messages.some((r) => channelKey(r.channel) === "perturbation") ? "disrupted"
+          : messages.some((r) => channelKey(r.channel) !== "commercial") ? "notices" : "clear" : "unknown";
+        const [glyph, statusLabel] = service[severity];
+        const unavailable = updated && !current ? "stale" : status || "pending";
+        const empty = healthy ? (whole ? "empty" : "no_messages") : unavailable;
+        return html`<section class="dh-idfm-group" key=${key} aria-label=${slot.name}>
+          <div class="dh-idfm-group-title">
+            <${LineBadge} identity=${slot.identity} fallback=${slot.name} />
+            ${variant === "status" && html`<div class="dh-idfm-status" data-status=${severity}>
+              <${Icon} name=${glyph} size=${16} /><b>${t(severity === "unknown" ? "idfm." + unavailable : statusLabel)}</b>
+            </div>`}
+          </div>
+          ${whole && (stops.length ? html`<ul class="dh-idfm-rows dh-idfm-compare">
+            ${stops.map((stop) => html`<li key=${stop.id}><span class="dh-idfm-dest">
+              <strong title=${stop.name || stop.id}>${stop.name || stop.id}</strong>
+              <small>${stop.next.destination || t("idfm.unknown_destination")}${!stop.next.estimated ? " · " + t("idfm.scheduled") : ""}</small>
+            </span><${Countdown} row=${stop.next} stamp=${stamp} cached=${!healthy} /></li>`)}
+          </ul>` : html`<${Empty} status=${empty} />`)}
+          ${variant === "traffic" && (messages.length ? html`<ul class="dh-idfm-rows dh-idfm-traffic">
+            ${messages.map((r) => html`<li key=${r.id} data-status=${healthy ? severity : "unknown"}>
+              <${Icon} name=${channelKey(r.channel) === "perturbation" ? "alert" : "bell"} size=${16} />
+              <span>${r.text}</span></li>`)}
+          </ul>` : html`<${Empty} status=${empty} />`)}
+        </section>`;
+      })}
+    </div>
+    <${Updated} at=${values.length ? Math.min(...values) : null} mixed />
+  </div>`;
+}
+
 function Board({ w, variant = "departures" }) {
   const stamp = useClock();
-  const slots = state.value.idfm?.slots || {};
+  const data = state.value.idfm || {};
+  const slots = data.slots || {};
+  const widget = data.widgets?.[w.id];
+  const hasSelection = w.stop_query != null || w.stop != null || w.stops != null || w.lines != null;
+  const legacy = w.slot != null && !hasSelection;
+  const entries = (widget?.targets || []).flatMap((key) => data.targets?.[key] ? [[key, data.targets[key]]] : []);
   const id = String(w.slot ?? "1");
-  const s = slots[id];
+  const s = legacy ? slots[id] : entries[0]?.[1];
   const traffic = variant === "traffic" || variant === "status";
   const line = variant === "line";
+  if (!legacy && !entries.length) {
+    const pick = line || traffic ? "pick_line_first" : "pick_stop_first";
+    const configured = line || traffic ? w.lines?.length : w.stop || w.stops?.length;
+    return html`<div class="dh-idfm"><${Heading} title=${t("idfm." + variant)} />
+      <${Empty} status=${configured ? "pending" : pick} /></div>`;
+  }
+  if (entries.length > 1 && (line || traffic)) return html`<${RouteGroups} entries=${entries} variant=${variant} stamp=${stamp} />`;
   const updated = line ? s?.line_updated : traffic ? s?.traffic_updated : s?.updated;
   const current = fresh(updated, stamp);
   const status = (line ? s?.line_status : traffic ? s?.traffic_status : s?.status) || "unconfigured";
@@ -117,13 +174,13 @@ function Board({ w, variant = "departures" }) {
   const passages = current ? upcoming(s?.departures, stamp) : [];
   const trafficRows = current ? (s?.traffic || []).filter((r) => r.until == null || r.until >= stamp) : [];
   const lineRows = current ? (s?.line_board || []).map((r) => ({...r, next: upcoming(r.departures, stamp)[0]})).filter((r) => r.next) : [];
-  const label = slotName(s, id);
+  const label = legacy ? slotName(s, id) : traffic || line ? "" : s?.name || "";
   const stateType = current && status === "ok"
     ? trafficRows.some((m) => channelKey(m.channel) === "perturbation") ? "disrupted"
       : trafficRows.some((m) => channelKey(m.channel) !== "commercial") ? "notices" : "clear"
     : "unknown";
   const [glyph, statusLabel] = service[stateType];
-  const favourites = Object.entries(slots).filter(([,slot]) => slot.status !== "unconfigured");
+  const favourites = legacy ? Object.entries(slots).filter(([,slot]) => slot.status !== "unconfigured") : entries;
   const dates = favourites.map(([,slot]) => slot.updated).filter((at) => fresh(at, stamp));
   const minor = !current && updated ? "stale" : fallback;
   let content;

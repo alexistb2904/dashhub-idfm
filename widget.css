@@ -152,3 +152,12 @@
   .dh-idfm-next b { font-size: 1.3rem; }
 }
 .dh-idfm-next, .dh-idfm-status { min-height: 0; max-height: 100%; }
+
+.dh-idfm-groups { min-block-size: 0; overflow: auto; overscroll-behavior: contain; }
+.dh-idfm-group { padding: .36rem 0; border-bottom: 1px solid var(--dh-divider); }
+.dh-idfm-group:first-child { padding-top: 0; }
+.dh-idfm-group-title { display: flex; align-items: center; gap: .55rem; }
+.dh-idfm-group .dh-idfm-rows { overflow: visible; margin-block-start: .33rem; }
+.dh-idfm-group .dh-idfm-rows li:last-child { border-bottom: 0; }
+.dh-idfm-group .dh-idfm-empty { margin-block-start: .42rem; }
+.dh-idfm-groups:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }

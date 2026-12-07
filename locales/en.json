@@ -68,5 +68,15 @@
   "idfm.mode_tram": "Tram",
   "idfm.mode_bus": "Bus",
   "idfm.mode_cableway": "Cable car",
-  "idfm.mode_funicular": "Funicular"
+  "idfm.mode_funicular": "Funicular",
+  "idfm.stop_search": "Search for a stop",
+  "idfm.stop_search_help": "Type the station or town, then choose a match below.",
+  "idfm.pick_stop": "Stop",
+  "idfm.pick_stops": "Stops",
+  "idfm.pick_lines": "Lines",
+  "idfm.quota_hint": "Add as many lines as you need. PRIM has a free usage quota, so larger boards may refresh more slowly.",
+  "idfm.pick_direction": "Terminal filter",
+  "idfm.pick_line_first": "Choose lines in this widget’s settings.",
+  "idfm.pick_stop_first": "Choose a stop in this widget’s settings.",
+  "idfm.pending": "Waiting for the next update."
 }

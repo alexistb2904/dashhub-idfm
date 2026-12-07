@@ -6,12 +6,17 @@ import math
 import re
 import time
 import unicodedata
+import zlib
+from collections import Counter, defaultdict, deque
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from functools import cached_property
 from html import unescape
 from pathlib import Path
+from time import monotonic
 
 import aiohttp
+from aiohttp import web
 from dashhub.api import Plugin, action, field, preset
 
 ROOT = "https://prim.iledefrance-mobilites.fr/marketplace"
@@ -249,18 +254,83 @@ async def request(http, key, product, params):
         raise PrimError("invalid") from None
 
 
-SLOTS = [(str(i), f"idfm.slot{i}") for i in range(1, 4)]
 SETTINGS = [field("key", "idfm.key", kind="secret", help="idfm.key_help"),
             field("alerts", "idfm.alerts", kind="bool", default=False),
             field("background", "idfm.background", kind="bool", default=False, help="idfm.background_help")]
-for i in range(1, 4):
-    SETTINGS += [
-        field(f"name{i}", f"idfm.slot{i}", default="Châtelet" if i == 1 else "", help="idfm.name_help"),
-        field(f"stop{i}", f"idfm.stop{i}", default="STIF:StopArea:SP:42587:" if i == 1 else "", help="idfm.stop_help"),
-        field(f"line{i}", f"idfm.line{i}", default="", help="idfm.line_help"),
-        field(f"direction{i}", f"idfm.direction{i}", default="", help="idfm.direction_help"),
-        field(f"whole{i}", f"idfm.whole{i}", kind="bool", default=False, help="idfm.whole_help"),
-    ]
+STOP_SEARCH = field("stop_query", "idfm.stop_search", default="", help="idfm.stop_search_help")
+STOP_ONE = field("stop", "idfm.pick_stop", kind="remote", default="", url="/p/idfm/stops?q={stop_query}&keep={stop}")
+STOP_MANY = field("stops", "idfm.pick_stops", kind="remote", multi=True, default=[],
+                  url="/p/idfm/stops?q={stop_query}")
+LINES = field("lines", "idfm.pick_lines", kind="remote", multi=True, default=[], url="/p/idfm/lines",
+              help="idfm.quota_hint")
+DIRECTION = field("destination", "idfm.pick_direction", default="", advanced=True, help="idfm.direction_help")
+FIELDS = {
+    "departures": [STOP_SEARCH, STOP_ONE, LINES, DIRECTION],
+    "next": [STOP_SEARCH, STOP_ONE, LINES, DIRECTION],
+    "stops": [STOP_SEARCH, STOP_MANY, LINES, DIRECTION],
+    "status": [LINES], "traffic": [LINES], "line": [LINES, DIRECTION],
+}
+MODE = {
+    "metro": ("Métro", "train"), "rer": ("RER", "train"), "train": ("Train", "train"),
+    "tram": ("Tram", "train"), "bus": ("Bus", "bus"), "cableway": ("Câble", "map-pin"),
+    "funicular": ("Funiculaire", "map-pin"),
+}
+STOP_MODES = {"Metro": "Métro", "RapidTransit": "RER", "LocalTrain": "Transilien",
+              "Tramway": "Tram", "CableWay": "Câble", "Funicular": "Funiculaire"}
+
+
+def selected(value, pattern):
+    entries = value if isinstance(value, list) else [value]
+    return tuple(dict.fromkeys(ref for item in entries
+        if isinstance(ref := (item.get("value") if isinstance(item, dict) else item), str)
+        and pattern.fullmatch(ref)))
+
+
+def automation_view(slot):
+    fields = ("name", "status", "traffic_status", "line_status", "service_status", "disrupted",
+              "departure_state", "due", "soon", "minutes", "seconds_remaining", "estimated",
+              "next_departure_at", "next_destination", "departures_available", "traffic_available")
+    return {f: slot.get(f) for f in fields}
+
+
+def widget_specs(deck, stops):
+    specs, widgets = {}, {}
+    for page in deck.get("pages", []):
+        for widget in page.get("widgets", []):
+            variant = str(widget.get("type", "")).removeprefix("idfm.")
+            wid = widget.get("id")
+            if variant not in FIELDS or not wid or widget.get("type") == variant:
+                continue
+            legacy = widget.get("slot") is not None and not any(k in widget for k in ("stop_query", "stop", "stops", "lines"))
+            if legacy:
+                continue
+            lines = selected(widget.get("lines"), LINE)
+            stop_ids = selected(widget.get("stops" if variant == "stops" else "stop"), STOP)
+            direction = str(widget.get("destination") or "")[:90]
+            targets = []
+            if variant in ("next", "departures", "stops"):
+                for stop in (stop_ids if variant == "stops" else stop_ids[:1]):
+                    targets.append((stop, tuple(sorted(lines)), direction, False, False))
+            else:
+                for line in lines:
+                    targets.append(("", (line,), direction, variant == "line", variant != "line"))
+            keys = []
+            for spec in targets:
+                ident = hashlib.sha256(repr(spec).encode()).hexdigest()[:20]
+                stop, lines, *_ = spec
+                if stop:
+                    name = stops().get(stop, ("", "", []))[0]
+                    if not name:
+                        original = widget.get("stops")
+                        name = next((str(i.get("label") or "")[:90] for i in original
+                                     if isinstance(i, dict) and i.get("value") == stop), "") if isinstance(original, list) else ""
+                else:
+                    line = line_identity(lines[0])
+                    name = f"{MODE.get(line[1], ('', ''))[0]} {line[0]}".strip() if line else ""
+                specs[ident] = (name, *spec)
+                keys.append(ident)
+            widgets[wid] = keys
+    return specs, widgets
 
 
 class IDFM(Plugin):
@@ -279,11 +349,10 @@ class IDFM(Plugin):
              ("status", "alert", 4, 3), ("line", "list", 8, 6))
     widgets = [
         dict(type=f"idfm.{k}", label=f"idfm.{k}", icon=icon, w=w, h=h,
-             fields=[] if k == "stops" else [
-                 field("slot", "idfm.favorite", kind="select", default="1", choices=SLOTS)])
+             fields=FIELDS[k])
         for k, icon, w, h in kinds
     ]
-    presets = [preset(f"idfm.{k}", icon, f"idfm.{k}", w=w, h=h, slot="1") for k, icon, w, h in kinds]
+    presets = [preset(f"idfm.{k}", icon, f"idfm.{k}", w=w, h=h) for k, icon, w, h in kinds]
 
     async def start(self):
         self._lock = asyncio.Lock()
@@ -293,9 +362,15 @@ class IDFM(Plugin):
         self._seen = {}
         self._line_parsed = {}
         self._snapshot = None
+        self._request_offset = 0
+        self._bursts = defaultdict(deque)
 
     async def configure(self):
         self._seen.clear()
+        self._cache.clear()
+        self._gate.clear()
+        self._blocked.clear()
+        self._bursts.clear()
         self.refresh()
 
     def status(self):
@@ -305,17 +380,79 @@ class IDFM(Plugin):
     async def refresh_departures(self):
         self.refresh()
 
-    async def _fetch(self, key, product, params, parser, now):
+    @cached_property
+    def stop_index(self):
+        stops = {}
+        for file in sorted(Path(__file__).with_name("stop-catalog").glob("*.json.gz")):
+            for ref, name, town, modes in json.loads(zlib.decompress(file.read_bytes(), 31)):
+                stops[ref] = (name, town, modes)
+        return stops
+
+    @cached_property
+    def stop_search_index(self):
+        return [(fold(name + " " + town), fold(name), ref, name, town, modes)
+                for ref, (name, town, modes) in self.stop_index.items()]
+
+    def routes(self):
+        return [("GET", "lines", self.lines), ("GET", "stops", self.stops)]
+
+    @cached_property
+    def line_options(self):
+        path = Path(__file__).with_name("line-details.json.gz")
+        details = json.loads(zlib.decompress(path.read_bytes(), 31)) if path.is_file() else {}
+        modes = {k: i for i, k in enumerate(MODE)}
+        rows = sorted(LINE_CATALOG.items(), key=lambda row: (
+            modes.get(row[1][1], 99), int(n[0]) if (n := re.findall(r"^\d+", row[1][0])) else 99999,
+            row[1][0], row[0]))
+        names = {}
+        for _, (label, mode, *_colors) in rows:
+            names[(mode, label)] = names.get((mode, label), 0) + 1
+        options = []
+        for ref, (label, mode, *_colors) in rows:
+            mode_name, icon = MODE.get(mode, ("", "map-pin"))
+            network, route = details.get(ref, ("", ""))
+            duplicate = names[(mode, label)] > 1
+            suffix = (" · " + network) if duplicate and network else ""
+            options.append({"value": f"STIF:Line::{ref}:", "label": f"{mode_name} {label}{suffix}".strip(),
+                            "icon": icon, "hint": route or network})
+        return options
+
+    async def lines(self, req):
+        return web.json_response(self.line_options)
+
+    async def stops(self, req):
+        query = fold(req.query.get("q", "")[:80])
+        keep = req.query.get("keep", "")
+        items = []
+        if len(query) >= 2:
+            for combined, normalized, ref, name, town, modes in self.stop_search_index:
+                if query not in combined or ref == keep:
+                    continue
+                rank = 0 if normalized == query else 1 if normalized.startswith(query) else 2
+                label = f"{name} · {town}" if town else name
+                kind = ", ".join(sorted({STOP_MODES.get(m, m) for m in modes if m}))
+                items.append((rank, normalized, label, ref, kind))
+        if keep in self.stop_index:
+            name, town, modes = self.stop_index[keep]
+            items.append((-1, "", f"{name} · {town}" if town else name, keep,
+                          ", ".join(sorted({STOP_MODES.get(m, m) for m in modes if m}))))
+        return web.json_response([
+            {"value": ref, "label": label, "hint": kind, "icon": "map-pin"}
+            for _, _, label, ref, kind in sorted(items)[:100]])
+
+    async def _fetch(self, key, product, params, parser, now, allow_fetch=True):
         cache_key = (product, tuple(sorted(params.items())))
         cached = self._cache.get(cache_key)
         digest = hashlib.sha256(key.encode()).digest()
         blocked = self._blocked.get((product, digest), (0, ""))
         if blocked[0] > now:
             return cached, blocked[1]
-        mono = time.monotonic()
+        mono = monotonic()
         gate = self._gate.get(cache_key)
         if gate and mono - gate[0] < INTERVAL:
             return cached, gate[1]
+        if not allow_fetch:
+            return cached, gate[1] if gate else "pending"
         self._gate[cache_key] = (mono, "offline")
         try:
             payload = await request(self.http, key, product, params)
@@ -329,102 +466,174 @@ class IDFM(Plugin):
                 self._blocked[(product, digest)] = (now + e.backoff, e.code)
             return cached, e.code
 
+    async def _slot(self, name, stop, lines, direction, whole, traffic, key, now, paused, alerts):
+        slot = {"name": name[:70], "departures": [], "traffic": [], "updated": None,
+                "traffic_updated": None, "status": "unconfigured", "traffic_status": "no_line",
+                "disrupted": False, "minutes": None, "seconds_remaining": None,
+                "departure_state": "unavailable", "due": False, "soon": False,
+                "departures_available": False, "traffic_available": False,
+                "estimated": None, "next_departure_at": None, "next_destination": None}
+        line = lines[0] if lines else ""
+        slot.update(line_ref=line, identity=line_identity(line), line_updated=None, line_status="line_disabled", line_board=[],
+                    service_status="unknown", direction=direction[:90])
+        if not stop and not line:
+            return slot
+        if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or len(direction) > 90:
+            slot.update(status="bad_ref", traffic_status="bad_ref", line_status="bad_ref")
+            return slot
+        if not key:
+            slot.update(status="missing_key", traffic_status="missing_key", line_status="missing_key")
+            return slot
+        if paused:
+            slot.update(status="paused", traffic_status="paused", line_status="paused")
+            return slot
+        if stop:
+            record, error = await self._fetch(key, "stop-monitoring", {"MonitoringRef": stop},
+                lambda data: departures(data, now), now, allow_fetch=False)
+            slot["status"] = error or "empty"
+            if record:
+                slot["updated"], raw = record
+                healthy = not error and now - slot["updated"] <= 720
+                slot["departures_available"] = healthy
+                if healthy:
+                    slot["departure_state"] = "empty"
+                filter_refs = {x.rstrip(":").casefold() for x in lines}
+                filtered = [row for row in raw if (not lines or row["line_ref"].rstrip(":") in filter_refs)
+                            and (not direction or fold(direction) in fold(row["destination"]))
+                            and row["at"] >= now - 20]
+                slot["departures"] = [{**{k: v for k, v in row.items() if k != "line_ref"},
+                                       "identity": line_identity(row["line_ref"] or line)}
+                                      for row in filtered[:6]]
+                if filtered and healthy:
+                    departure = filtered[0]
+                    seconds = max(0, departure["at"] - now)
+                    urgency = departure_state(seconds)
+                    slot.update(status="ok", minutes=math.ceil(seconds / 60), seconds_remaining=seconds,
+                                departure_state=urgency, due=urgency == "due", soon=urgency == "soon",
+                                estimated=departure["estimated"], next_departure_at=departure["at"],
+                                next_destination=departure["destination"] or None)
+        if line and traffic:
+            record, error = await self._fetch(key, "general-message", {"LineRef": line},
+                lambda data: messages(data, now), now, allow_fetch=False)
+            slot["traffic_status"] = error or "ok"
+            if record:
+                slot["traffic_updated"], raw = record
+                slot["traffic"] = [m for m in raw if m["until"] is None or m["until"] >= now]
+                disruptive = {m["id"]: m for m in slot["traffic"] if fold(m["channel"]) == "perturbation"}
+                slot["traffic_available"] = not error and now - slot["traffic_updated"] <= 720
+                if slot["traffic_available"]:
+                    slot["disrupted"] = bool(disruptive)
+                    slot["service_status"] = line_status(slot["traffic_status"], slot["traffic"])
+                    first = line not in self._seen
+                    seen = self._seen.setdefault(line, set())
+                    if alerts and not first:
+                        for ident in sorted(set(disruptive) - seen)[:3]:
+                            self.notify(self.t("idfm.traffic"), disruptive[ident]["text"], kind="attention")
+                    if len(seen) > 256:
+                        seen.clear()
+                    seen.update(disruptive)
+        if whole and line:
+            params = {"LineRef": line}
+            record, error = await self._fetch(key, "requete-ligne", params,
+                lambda data: data, now, allow_fetch=False)
+            slot["line_status"] = error or "empty"
+            if record:
+                slot["line_updated"], raw = record
+                cache_id = (line, direction)
+                cached = self._line_parsed.get(cache_id)
+                if cached is None or cached[0] != slot["line_updated"]:
+                    try:
+                        cached = (slot["line_updated"], line_stops(raw, now, line, direction), "")
+                    except PrimError as e:
+                        cached = (slot["line_updated"], [], e.code)
+                    self._line_parsed[cache_id] = cached
+                slot["line_board"] = cached[1]
+                slot["line_status"] = error or cached[2] or ("ok" if cached[1] else "empty")
+        elif whole:
+            slot["line_status"] = "no_line"
+        return slot
+
     async def poll(self):
         async with self._lock:
             cfg = dict(self.config)
             key = str(cfg.get("key") or "").strip()
             paused = cfg.get("background") is not True and not getattr(self.host, "clients", True)
             now = int(time.time())
-            slots = {}
+            deck = getattr(self.host, "deck", {})
+            targets, widgets = widget_specs(deck, lambda: self.stop_index) if deck else ({}, {})
+            legacy = {}
+            old_widgets = any(w.get("slot") is not None and str(w.get("type", "")).startswith("idfm.")
+                              for page in deck.get("pages", []) for w in page.get("widgets", []))
             for i in range(1, 4):
                 stop, line, direction, name = (str(cfg.get(f"{k}{i}") or "").strip()
                                                 for k in ("stop", "line", "direction", "name"))
-                slot = {"name": name[:70], "departures": [], "traffic": [], "updated": None,
-                        "traffic_updated": None, "status": "unconfigured", "traffic_status": "no_line",
-                        "disrupted": False, "minutes": None, "seconds_remaining": None,
-                        "departure_state": "unavailable", "due": False, "soon": False,
-                        "departures_available": False, "traffic_available": False,
-                        "estimated": None, "next_departure_at": None, "next_destination": None}
-                slot.update(line_ref=line, identity=line_identity(line), line_updated=None, line_status="line_disabled", line_board=[],
-                            service_status="unknown", direction=direction[:90])
-                slots[str(i)] = slot
-                if not stop and not line:
-                    continue
-                if (stop and not STOP.fullmatch(stop)) or (line and not LINE.fullmatch(line)) or len(direction) > 90:
-                    slot.update(status="bad_ref", traffic_status="bad_ref", line_status="bad_ref")
-                    continue
-                if not key:
-                    slot.update(status="missing_key", traffic_status="missing_key", line_status="missing_key")
-                    continue
-                if paused:
-                    slot.update(status="paused", traffic_status="paused", line_status="paused")
+                if i == 1 and old_widgets and f"stop{i}" not in cfg:
+                    stop, name = "STIF:StopArea:SP:42587:", "Châtelet"
+                legacy[str(i)] = (name, stop, (line,) if line else (), direction, bool(cfg.get(f"whole{i}")), True)
+
+            requests = {}
+            for name, stop, lines, direction, whole, traffic in (*legacy.values(), *targets.values()):
+                if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or len(direction) > 90:
                     continue
                 if stop:
-                    record, error = await self._fetch(key, "stop-monitoring", {"MonitoringRef": stop},
-                        lambda data: departures(data, now), now)
-                    slot["status"] = error or "empty"
-                    if record:
-                        slot["updated"], raw = record
-                        healthy = not error and now - slot["updated"] <= 720
-                        slot["departures_available"] = healthy
-                        if healthy:
-                            slot["departure_state"] = "empty"
-                        filtered = [row for row in raw if (not line or row["line_ref"].rstrip(":") == line.rstrip(":").casefold())
-                                    and (not direction or fold(direction) in fold(row["destination"]))
-                                    and row["at"] >= now - 20]
-                        slot["departures"] = [{**{k: v for k, v in row.items() if k != "line_ref"},
-                                               "identity": line_identity(row["line_ref"] or line)}
-                                              for row in filtered[:6]]
-                        if filtered and healthy:
-                            departure = filtered[0]
-                            seconds = max(0, departure["at"] - now)
-                            urgency = departure_state(seconds)
-                            slot.update(status="ok", minutes=math.ceil(seconds / 60), seconds_remaining=seconds,
-                                        departure_state=urgency, due=urgency == "due", soon=urgency == "soon",
-                                        estimated=departure["estimated"], next_departure_at=departure["at"],
-                                        next_destination=departure["destination"] or None)
-                if line:
-                    record, error = await self._fetch(key, "general-message", {"LineRef": line},
-                        lambda data: messages(data, now), now)
-                    slot["traffic_status"] = error or "ok"
-                    if record:
-                        slot["traffic_updated"], raw = record
-                        slot["traffic"] = [m for m in raw if m["until"] is None or m["until"] >= now]
-                        disruptive = {m["id"]: m for m in slot["traffic"] if fold(m["channel"]) == "perturbation"}
-                        slot["traffic_available"] = not error and now - slot["traffic_updated"] <= 720
-                        if slot["traffic_available"]:
-                            slot["disrupted"] = bool(disruptive)
-                            slot["service_status"] = line_status(slot["traffic_status"], slot["traffic"])
-                            first = line not in self._seen
-                            seen = self._seen.setdefault(line, set())
-                            if cfg.get("alerts") and not first:
-                                for ident in sorted(set(disruptive) - seen)[:3]:
-                                    self.notify(self.t("idfm.traffic"), disruptive[ident]["text"], kind="attention")
-                            if len(seen) > 256:
-                                seen.clear()
-                            seen.update(disruptive)
-                    if cfg.get(f"whole{i}"):
-                        params = {"LineRef": line}
-                        record, error = await self._fetch(key, "requete-ligne", params,
-                            lambda data: data, now)
-                        slot["line_status"] = error or "empty"
-                        if record:
-                            slot["line_updated"], raw = record
-                            cache_id = (line, direction)
-                            cached = self._line_parsed.get(cache_id)
-                            if cached is None or cached[0] != slot["line_updated"]:
-                                try:
-                                    cached = (slot["line_updated"], line_stops(raw, now, line, direction), "")
-                                except PrimError as e:
-                                    cached = (slot["line_updated"], [], e.code)
-                                self._line_parsed[cache_id] = cached
-                            slot["line_board"] = cached[1]
-                            slot["line_status"] = error or cached[2] or ("ok" if cached[1] else "empty")
-                elif cfg.get(f"whole{i}"):
-                    slot["line_status"] = "no_line"
-            active = {str(cfg.get(f"line{i}") or "").strip() for i in range(1, 4)}
-            self._line_parsed = {k: v for k, v in self._line_parsed.items() if k[0] in active}
-            payload = {"slots": slots}
+                    requests[("stop-monitoring", "MonitoringRef", stop)] = lambda data: departures(data, now)
+                if lines and traffic:
+                    requests[("general-message", "LineRef", lines[0])] = lambda data: messages(data, now)
+                if lines and whole:
+                    requests[("requete-ligne", "LineRef", lines[0])] = lambda data: data
+
+            if key and not paused and requests:
+                keys = list(requests)
+                start = self._request_offset % len(keys)
+                examined = 0
+                deferred = None
+                remaining = 8
+                batch = []
+                totals = Counter(product for product, _, _ in keys)
+                mono = monotonic()
+                digest = hashlib.sha256(key.encode()).digest()
+                while examined < len(keys) and remaining:
+                    request_key = keys[(start + examined) % len(keys)]
+                    examined += 1
+                    product, param, ref = request_key
+                    if self._blocked.get((product, digest), (0, ""))[0] > now:
+                        continue
+                    interval = max(INTERVAL, math.ceil(86400 * totals[product] / 960))
+                    attempt = self._gate.get((product, ((param, ref),)))
+                    if attempt and mono - attempt[0] < interval:
+                        continue
+                    tick = monotonic()
+                    burst = self._bursts[product]
+                    while burst and tick - burst[0] >= 1:
+                        burst.popleft()
+                    if len(burst) >= 4:
+                        if deferred is None:
+                            deferred = (start + examined - 1) % len(keys)
+                        continue
+                    burst.append(tick)
+                    batch.append(self._fetch(key, product, {param: ref}, requests[request_key], now))
+                    remaining -= 1
+                if batch:
+                    await asyncio.gather(*batch)
+                self._request_offset = deferred if deferred is not None else (start + examined) % len(keys)
+
+            visible = {}
+            for ident, spec in targets.items():
+                visible[ident] = await self._slot(*spec, key, now, paused, bool(cfg.get("alerts")))
+            slots = {}
+            for ident, spec in legacy.items():
+                slots[ident] = await self._slot(*spec, key, now, paused, bool(cfg.get("alerts")))
+            active = {(product, ((param, ref),)) for product, param, ref in requests}
+            self._cache = {k: v for k, v in self._cache.items() if k in active}
+            self._gate = {k: v for k, v in self._gate.items() if k in active}
+            active_parse = {(lines[0], direction) for _, _, lines, direction, whole, _
+                            in (*legacy.values(), *targets.values()) if lines and whole}
+            self._line_parsed = {k: v for k, v in self._line_parsed.items() if k in active_parse}
+            active_alerts = {ref for product, _, ref in requests if product == "general-message"}
+            self._seen = {k: v for k, v in self._seen.items() if k in active_alerts}
+            payload = {"slots": slots, "targets": visible, "widgets": {
+                k: {"targets": refs, "items": [automation_view(visible[ref]) for ref in refs]}
+                for k, refs in widgets.items()}}
             if payload != self._snapshot:
                 self._snapshot = payload
                 return payload

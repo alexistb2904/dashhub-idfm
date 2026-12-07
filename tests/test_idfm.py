@@ -150,6 +150,52 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         await ext.start()
         return ext
 
+    async def test_widget_pickers_search_offline_catalogues(self):
+        ext = await self.make(Http(), {})
+        routes = json.loads((await ext.lines(None)).text)
+        self.assertGreater(len(routes), 2000)
+        self.assertTrue(any(x["label"] == "Métro 14" for x in routes))
+        found = json.loads((await ext.stops(types.SimpleNamespace(query={"q": "Chatelet"}))).text)
+        self.assertTrue(any("Châtelet" in x["label"] and p.STOP.fullmatch(x["value"]) for x in found))
+        chosen = found[0]["value"]
+        kept = json.loads((await ext.stops(types.SimpleNamespace(query={"q": "", "keep": chosen}))).text)
+        self.assertEqual([x["value"] for x in kept], [chosen])
+        self.assertEqual(ext.http.calls, [])
+
+    async def test_shared_sources_across_new_widgets(self):
+        second = "STIF:Line::C01742:"
+        data = timetable(visit("La Défense", 120), visit("Cergy", 180, line=second))
+        http = Http(Response(200, data), Response(200, wrap("GeneralMessageDelivery", "InfoMessage", [])),
+                    Response(200, wrap("GeneralMessageDelivery", "InfoMessage", [alert("a", "Works")])))
+        ext = await self.make(http, {"key": KEY})
+        ext.host.deck = {"pages": [{"widgets": [
+            {"id": "next", "type": "idfm.next", "stop": STOP, "lines": [{"value": LINE}]},
+            {"id": "board", "type": "idfm.departures", "stop": STOP, "lines": [{"value": second}]},
+            {"id": "status", "type": "idfm.status", "lines": [{"value": LINE}, {"value": second}]},
+            {"id": "traffic", "type": "idfm.traffic", "lines": [{"value": second}]}
+        ]}]}
+        with patch.object(p.time, "time", return_value=NOW):
+            out = await ext.poll()
+            await ext.poll()
+        self.assertEqual(len(http.calls), 3)
+        w = out["widgets"]
+        self.assertEqual(w["next"]["items"][0]["next_destination"], "La Défense")
+        self.assertEqual(w["board"]["items"][0]["next_destination"], "Cergy")
+        self.assertEqual([v["service_status"] for v in w["status"]["items"]], ["clear", "disrupted"])
+        self.assertEqual(w["status"]["targets"][1], w["traffic"]["targets"][0])
+
+    async def test_large_selection_remains_configured_and_fetches_fairly(self):
+        ext = await self.make(Http(*(Response(200, wrap("GeneralMessageDelivery", "InfoMessage", []))
+                                     for _ in range(12))), {"key": KEY})
+        refs = [{"value": f"STIF:Line::C{i:05}:"} for i in range(12)]
+        ext.host.deck = {"pages": [{"widgets": [{"id": "lines", "type": "idfm.status", "lines": refs}]}]}
+        for step in (0, 20, 40):
+            with patch.object(p.time, "time", return_value=NOW + step), patch.object(p, "monotonic", return_value=1000+step):
+                out = await ext.poll()
+        self.assertEqual(len(out["widgets"]["lines"]["items"]), 12)
+        self.assertEqual(len(ext.http.calls), 12)
+        self.assertTrue(all(x["traffic_available"] for x in out["widgets"]["lines"]["items"]))
+
     async def test_no_key_or_bad_stop_never_fetches(self):
         http=Http()
         ext=await self.make(http,{"stop1":STOP,"stop2":"https://example.com"})

@@ -68,5 +68,15 @@
   "idfm.mode_tram": "Tram",
   "idfm.mode_bus": "Bus",
   "idfm.mode_cableway": "Téléphérique",
-  "idfm.mode_funicular": "Funiculaire"
+  "idfm.mode_funicular": "Funiculaire",
+  "idfm.stop_search": "Rechercher un arrêt",
+  "idfm.stop_search_help": "Écris le nom de la station ou de la commune, puis choisis un résultat ci-dessous.",
+  "idfm.pick_stop": "Arrêt",
+  "idfm.pick_stops": "Arrêts",
+  "idfm.pick_lines": "Lignes",
+  "idfm.quota_hint": "Ajoute autant de lignes que tu veux. PRIM impose un quota gratuit ; un grand tableau peut s’actualiser moins souvent.",
+  "idfm.pick_direction": "Filtrer par terminus",
+  "idfm.pick_line_first": "Choisis les lignes dans les réglages de ce widget.",
+  "idfm.pick_stop_first": "Choisis un arrêt dans les réglages de ce widget.",
+  "idfm.pending": "En attente de la prochaine mise à jour."
 }
