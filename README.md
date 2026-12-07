@@ -77,6 +77,8 @@ For a reminder before leaving, check `seconds_remaining <= 180` and `estimated` 
 
 ## Data and icons
 
+This is an independent DashHub extension. It is not affiliated with or endorsed by Île-de-France Mobilités. The Île-de-France Mobilités name and official logo belong to their respective rights holder and are not covered by this repository’s licence. See the [official site and its branding terms](https://www.iledefrance-mobilites.fr/mentions-legales).
+
 Île-de-France Mobilités supplies the [line reference data](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/referentiel-des-lignes) and [stop catalogue](https://data.iledefrance-mobilites.fr/explore/dataset/arrets-lignes/) under ODbL 1.0. Directions come from the [published IDFM GTFS timetable](https://transport.data.gouv.fr/resources/80921), under the [Mobility Licence](https://prim.iledefrance-mobilites.fr/fr/licences). The [stop reference](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/arrets) and [stop relationships](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/relations) connect boarding points to their stop areas. The bundled extracts were built on 7 December 2026 and remain under their source licences. A line or platform can change after the snapshot. Live results come from PRIM.
 
 Vehicle pictograms are from [Remix Icon](https://remixicon.com/), the same icon set DashHub uses. The line numbers and letters use IDFM's published colours. See [the icon licence](REMIX-LICENSE.txt).
