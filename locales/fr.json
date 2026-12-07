@@ -41,5 +41,22 @@
   "idfm.slot3": "Nom du favori 3",
   "idfm.stop3": "Arrêt PRIM 3",
   "idfm.line3": "Ligne 3",
-  "idfm.direction3": "Direction 3"
+  "idfm.direction3": "Direction 3",
+  "idfm.next": "Prochain départ",
+  "idfm.stops": "Mes arrêts",
+  "idfm.status": "État de la ligne",
+  "idfm.line": "Départs par arrêt sur la ligne",
+  "idfm.whole_help": "Récupère les départs aux arrêts desservis renvoyés par PRIM. Utilise un quota distinct.",
+  "idfm.line_disabled": "Active la vue ligne dans les réglages du favori.",
+  "idfm.clear": "Aucune perturbation signalée",
+  "idfm.notices": "Information trafic",
+  "idfm.disrupted": "Perturbation signalée",
+  "idfm.unknown": "État indisponible",
+  "idfm.route_scope": "Sur toute la ligne",
+  "idfm.route": "Ligne",
+  "idfm.updated": "Actualisé à {time}",
+  "idfm.oldest_update": "Actualisé à partir de {time}",
+  "idfm.whole1": "Vue ligne du favori 1",
+  "idfm.whole2": "Vue ligne du favori 2",
+  "idfm.whole3": "Vue ligne du favori 3"
 }

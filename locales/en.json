@@ -41,5 +41,22 @@
   "idfm.slot3": "Favourite name 3",
   "idfm.stop3": "PRIM stop 3",
   "idfm.line3": "Route 3",
-  "idfm.direction3": "Direction 3"
+  "idfm.direction3": "Direction 3",
+  "idfm.next": "Next departure",
+  "idfm.stops": "My stops",
+  "idfm.status": "Line status",
+  "idfm.line": "Line departures",
+  "idfm.whole_help": "Fetch departures across the stops returned by PRIM. Uses a separate quota.",
+  "idfm.line_disabled": "Enable the line board in this favourite's settings.",
+  "idfm.clear": "No disruptions reported",
+  "idfm.notices": "Service notice",
+  "idfm.disrupted": "Disruption reported",
+  "idfm.unknown": "Status unavailable",
+  "idfm.route_scope": "Across this line",
+  "idfm.route": "Route",
+  "idfm.updated": "Updated {time}",
+  "idfm.oldest_update": "Oldest update {time}",
+  "idfm.whole1": "Line board for favourite 1",
+  "idfm.whole2": "Line board for favourite 2",
+  "idfm.whole3": "Line board for favourite 3"
 }

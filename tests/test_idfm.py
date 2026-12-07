@@ -51,6 +51,19 @@ def alert(ref, msg, end=NOW+600):
             "ValidUntilTime":date(end),"Content":{"Message":[{"MessageText":msg}]}}
 
 
+def route_timetable():
+    j = {"LineRef": {"value": LINE}, "DestinationName": [{"value": "La Défense"}],
+         "EstimatedCalls": {"EstimatedCall": [
+             {"StopPointName": [{"value": "Châtelet"}], "StopPointRef": {"value": "Q:1"},
+              "ExpectedDepartureTime": date(NOW + 60)},
+             {"StopPointName": [{"value": "Concorde"}], "StopPointRef": {"value": "Q:2"},
+              "AimedDepartureTime": date(NOW + 120)},
+             {"StopPointName": [{"value": "Not served"}], "StopPointRef": {"value": "Q:3"},
+              "Cancellation": True, "ExpectedDepartureTime": date(NOW + 180)}]}}
+    return wrap("EstimatedTimetableDelivery", "EstimatedJourneyVersionFrame",
+                [{"EstimatedVehicleJourney": [j, {**j, "LineRef": {"value": "STIF:Line::C01234:"}}]}])
+
+
 class Parsing(unittest.TestCase):
     def test_departures_select_and_sort(self):
         data = timetable(visit("Château de Vincennes",120), visit("La Défense",180),
@@ -74,6 +87,19 @@ class Parsing(unittest.TestCase):
         with self.assertRaises(p.PrimError) as cx:
             p.departures(data,NOW)
         self.assertEqual(cx.exception.code,"not_covered")
+
+    def test_whole_line_groups_only_valid_departures(self):
+        rows = p.line_stops(route_timetable(), NOW, LINE, "la defense")
+        self.assertEqual([x["name"] for x in rows], ["Châtelet", "Concorde"])
+        self.assertTrue(rows[0]["departures"][0]["estimated"])
+        self.assertFalse(rows[1]["departures"][0]["estimated"])
+        self.assertEqual(p.line_stops(route_timetable(), NOW, LINE, "vincennes"), [])
+
+    def test_status_does_not_infer_clear_from_errors(self):
+        self.assertEqual(p.line_status("offline", []), "unknown")
+        self.assertEqual(p.line_status("ok", [{"channel": "Commercial"}]), "clear")
+        self.assertEqual(p.line_status("ok", [{"channel": "Information"}]), "notices")
+        self.assertEqual(p.line_status("ok", [{"channel": "Perturbation"}]), "disrupted")
 
 
 class Response:
@@ -169,3 +195,19 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(state["slots"]["1"]["minutes"])
         self.assertEqual(state["slots"]["1"]["status"],"offline")
         self.assertTrue(state["slots"]["1"]["departures"])
+
+    async def test_whole_line_opt_in_shared_and_no_stop_required(self):
+        http = Http(Response(200, wrap("GeneralMessageDelivery", "InfoMessage", [])),
+                    Response(200, route_timetable()))
+        ext = await self.make(http, {"key":KEY, "line1":LINE, "whole1":True,
+                                   "line2":LINE, "whole2":True, "direction2":"vincennes",
+                                   "line3":LINE})
+        with patch.object(p.time, "time", return_value=NOW):
+            state = await ext.poll()
+            await ext.poll()
+        self.assertEqual([x[0].rsplit("/", 1)[-1] for x in http.calls], ["general-message", "requete-ligne"])
+        self.assertEqual(http.calls[1][1]["params"], {"LineRef":LINE})
+        self.assertEqual(len(state["slots"]["1"]["line_board"]), 2)
+        self.assertEqual(state["slots"]["2"]["line_status"], "empty")
+        self.assertEqual(state["slots"]["3"]["line_status"], "line_disabled")
+        self.assertEqual(state["slots"]["1"]["service_status"], "clear")

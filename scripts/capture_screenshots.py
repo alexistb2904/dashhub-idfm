@@ -27,18 +27,32 @@ def stamp(t):
 async def fake(http, key, product, params):
     assert key == "fixture-only"
     now = time.time()
+    line = params.get("LineRef", {"STIF:StopArea:SP:90001:":"STIF:Line::C01374:", "STIF:StopArea:SP:90002:":"STIF:Line::C01375:"}.get(params.get("MonitoringRef"),"STIF:Line::C01371:"))
+    stop = params.get("MonitoringRef", "")
     if product == "general-message":
-        items = [{"InfoMessageIdentifier":{"value":"fixture-travaux"}, "InfoChannelRef":{"value":"Perturbation"},
-                  "ValidUntilTime":stamp(now+3600),
-                  "Content":{"Message":[{"MessageText":"Planned works from 22:30. No service between Châtelet and Gare de Lyon."}]}}]
-        kind, field = "GeneralMessageDelivery", "InfoMessage"
+        items = []
+        if line != "STIF:Line::C01374:":
+            items = [{"InfoMessageIdentifier":{"value":line},
+                      "InfoChannelRef":{"value":"Perturbation" if line.endswith("371:") else "Information"},
+                      "ValidUntilTime":stamp(now+3600),
+                      "Content":{"Message":[{"MessageText":"Planned works from 22:30. No service between Châtelet and Gare de Lyon."}]}}]
+        kind, payload = "GeneralMessageDelivery", {"InfoMessage":items}
+    elif product == "requete-ligne":
+        route = ["Châtelet","Concorde","Hôtel de Ville","Louvre–Rivoli","Palais Royal","Tuileries"]
+        calls = [{"StopPointRef":{"value":"STIF:StopPoint:Q:"+str(9000+i)+":"},
+                  "StopPointName":[{"value":name}],"ExpectedDepartureTime":stamp(now+105+i*75)}
+                  for i,name in enumerate(route)]
+        journey = {"LineRef":{"value":line},"DestinationName":[{"value":"La Défense"}],
+                   "PublishedLineName":[{"value":"M1"}],"EstimatedCalls":{"EstimatedCall":calls}}
+        kind, payload = "EstimatedTimetableDelivery", {"EstimatedJourneyVersionFrame":[{"EstimatedVehicleJourney":[journey]}]}
     else:
-        items = [{"MonitoredVehicleJourney":{"LineRef":{"value":"STIF:Line::C01371:"},
+        offset = 0 if stop.endswith("42587:") else 125 if stop.endswith("90001:") else 280
+        items = [{"MonitoredVehicleJourney":{"LineRef":{"value":line},
                   "PublishedLineName":[{"value":"M1"}], "DestinationName":[{"value":"La Défense"}],
-                  "MonitoredCall":{("ExpectedDepartureTime" if i < 2 else "AimedDepartureTime"):stamp(now+delay)}}}
+                  "MonitoredCall":{("ExpectedDepartureTime" if i < 2 else "AimedDepartureTime"):stamp(now+delay+offset)}}}
                   for i,delay in enumerate((105,345,575))]
-        kind, field = "StopMonitoringDelivery", "MonitoredStopVisit"
-    return {"Siri":{"ServiceDelivery":{kind:[{"Status":True,field:items}]}}}
+        kind, payload = "StopMonitoringDelivery", {"MonitoredStopVisit":items}
+    return {"Siri":{"ServiceDelivery":{kind:[{"Status":True,**payload}]}}}
 
 def with_fixture(self):
     discover(self)
@@ -46,6 +60,12 @@ def with_fixture(self):
     sys.modules[plugin.__class__.__module__].request = fake
 
 import sys
+import psutil
+try:
+    psutil.net_if_addrs()
+except PermissionError:
+    from dashhub.routes import network
+    network._interfaces = lambda: []
 Host.discover = with_fixture
 web.serve()
 '''
@@ -57,16 +77,24 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
     for name in ("plugin.py","dashhub.json","widget.js","widget.css"):
         shutil.copyfile(EXT / name, folder / name)
     shutil.copytree(EXT / "locales", folder / "locales")
-    (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","line1":"STIF:Line::C01371:","direction1":"la defense"}))
+    (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:","direction1":"la defense",
+        "name2":"Concorde","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01374:",
+        "name3":"Gare de Lyon","stop3":"STIF:StopArea:SP:90002:","line3":"STIF:Line::C01375:"}))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port=sock.getsockname()[1]
     (root / "settings.json").write_text(json.dumps({"onboarded":True,"pc_ip":"127.0.0.1","port":port,"opted":["idfm"],"language":"en",
         "disabled":[p.name for p in (CORE/"plugins").iterdir()]}))
-    widgets = [dict(id="departures",type="idfm.departures",x=0,y=0,w=12,h=5,slot="1"),
-               dict(id="traffic",type="idfm.traffic",x=12,y=0,w=8,h=5,slot="1")]
-    (root / "deck.json").write_text(json.dumps({"pages":[dict(id="demo",name="Trajet",icon="clock",cols=10,rows=5,widgets=widgets)],
-                   "theme":{"accent":"#913744"},"idle":{"seconds":0,"level":1}}))
+    def tile(kind, x, y, w, h, slot="1"):
+        return dict(id=f"{kind}-{slot}", type=f"idfm.{kind}", x=x,y=y,w=w,h=h,slot=slot)
+    widgets = [tile("departures",0,0,8,6), tile("stops",8,0,7,6), tile("status",15,0,5,3),
+               tile("next",15,3,5,3), tile("traffic",0,6,8,6), tile("line",8,6,12,6)]
+    signals = [tile("status",0,0,5,4,"1"),tile("status",5,0,5,4,"2"),tile("status",10,0,5,4,"3"),
+               tile("next",15,0,5,4,"1")]
+    (root / "deck.json").write_text(json.dumps({"pages":[
+        dict(id="demo",name="Commute",icon="clock",cols=10,rows=6,widgets=widgets),
+        dict(id="signals",name="Service signals",icon="alert",cols=10,rows=6,widgets=signals)],
+        "theme":{"accent":"#913744"},"idle":{"seconds":0,"level":1}}))
     with open(root/"output.log","w+") as log:
         proc=subprocess.Popen([sys.executable,"-c",code],cwd=CORE,stdout=log,stderr=log,
                               env={**os.environ,"PYTHONPATH":str(CORE/"server"),"DASHHUB_DATA":str(root)})
@@ -84,25 +112,46 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 p=browser.new_page(viewport={"width":1024,"height":600},locale="en-GB",device_scale_factor=1)
                 errors=[]
                 p.on("pageerror",lambda e: errors.append(str(e)))
-                p.goto(base+"/")
-                expect(p.get_by_text("La Défense",exact=False).first).to_be_visible(timeout=22000)
-                expect(p.get_by_text("Planned works",exact=False)).to_be_visible(timeout=10000)
-                expect(p.locator(".dh-idfm-rows").first.locator("li")).to_have_count(3)
-                expect(p.get_by_text("Scheduled",exact=True)).to_be_visible()
-                expect(p.get_by_text("2 min",exact=True)).to_be_visible()
-                p.screenshot(path=str(OUT/"dashboard-test.jpg"),quality=90,animations="disabled",clip={"x":0,"y":0,"width":1024,"height":307})
-                # Capture a single real widget at compact size, before/after an empty state.
-                p2=browser.new_page(viewport={"width":700,"height":425},locale="en-GB",device_scale_factor=1)
-                p2.on("pageerror",lambda e: errors.append(str(e)))
-                p2.goto(base+"/")
-                expect(p2.get_by_text("Planned works",exact=False)).to_be_visible(timeout=22000)
-                board=p2.locator(".dh-idfm").first
-                assert board.evaluate("(el) => el.scrollWidth <= el.clientWidth")
-                board.screenshot(path=str(OUT/"departures-compact-test.jpg"),quality=92,animations="disabled")
+                p.goto(base+"/?pages=demo")
+                expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible(timeout=22000)
+                expect(p.locator(".dh-idfm--departures li")).to_have_count(3)
+                expect(p.locator(".dh-idfm--departures").get_by_text("Scheduled")).to_be_visible()
+                expect(p.locator(".dh-idfm--departures").get_by_text("2 min")).to_be_visible()
+                expect(p.locator(".dh-idfm--traffic").get_by_text("Planned works",exact=False)).to_be_visible()
+                expect(p.locator(".dh-idfm--stops li")).to_have_count(3)
+                expect(p.locator(".dh-idfm--status [data-status=disrupted]")).to_be_visible()
+                assert p.locator(".dh-idfm footer").first.inner_text().startswith("Updated")
+                assert not p.locator(".dh-idfm").first.inner_text().count("Source")
+                p.screenshot(path=str(OUT/"dashboard-dark-test.jpg"), quality=86, animations="disabled")
+                dark = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
+
                 p.goto(base+"/edit")
                 expect(p.locator(".ed-grid")).to_be_visible(timeout=12000)
+                p.get_by_role("button", name="Settings", exact=True).click()
+                p.get_by_role("tab", name="Appearance", exact=True).click()
+                p.get_by_role("radio", name="Light", exact=True).click()
+                expect(p.locator("html[data-light]")).to_be_attached()
+                p.keyboard.press("Escape")
+                expect(p.locator(".save.saved")).to_be_attached()
+                p.goto(base+"/?pages=demo")
+                expect(p.locator("html[data-light]")).to_be_attached()
+                expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible()
+                light = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
+                assert dark != light
+                p.screenshot(path=str(OUT/"dashboard-light-test.jpg"), quality=86, animations="disabled")
+
+                p.set_viewport_size({"width":760,"height":430})
+                p.goto(base+"/?pages=signals")
+                expect(p.locator(".dh-idfm-status[data-status=notices]")).to_be_visible(timeout=14000)
+                expect(p.locator(".dh-idfm-status[data-status=clear]")).to_be_visible()
+                expect(p.locator(".dh-idfm-status[data-status=disrupted]")).to_be_visible()
+                assert p.locator(".dh-idfm-status svg path").evaluate_all("(paths) => new Set(paths.map(p => p.getAttribute('d'))).size") == 3
+                assert p.locator(".dh-idfm-status").evaluate_all("(nodes) => new Set(nodes.map(n => getComputedStyle(n).color)).size") == 3
+                assert p.locator(".dh-idfm").evaluate_all("(boards) => boards.every(el=>el.scrollWidth <= el.clientWidth + 1)")
+                p.screenshot(path=str(OUT/"status-compact-test.jpg"), quality=87, animations="disabled",
+                             clip={"x":0,"y":0,"width":760,"height":169})
                 assert not errors, errors
-                print("PASS: real DashHub dashboard, 3 departures, scheduled label, predicted time, traffic alert, compact card, editor")
+                print("PASS: six real DashHub widgets, the light/dark switch, three distinct status glyphs and colours, compact layout")
         except Exception:
             log.seek(0)
             print(log.read()[-6000:], file=sys.stderr)

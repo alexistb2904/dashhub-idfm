@@ -118,6 +118,58 @@ def departures(data, now, line="", direction=""):
     return sorted(out.values(), key=lambda row: row["at"])[:240]
 
 
+def line_stops(data, now, line, direction=""):
+    groups = {}
+    for delivery in deliveries(data, "EstimatedTimetableDelivery"):
+        for frame in seq(delivery.get("EstimatedJourneyVersionFrame")):
+            for journey in seq(obj(frame).get("EstimatedVehicleJourney")):
+                j = obj(journey)
+                if (val(j.get("LineRef")).rstrip(":").casefold() != line.rstrip(":").casefold()
+                        or str(j.get("Cancellation", "")).lower() == "true"):
+                    continue
+                calls = j.get("EstimatedCalls")
+                if isinstance(calls, dict) and "EstimatedCall" in calls:
+                    calls = calls["EstimatedCall"]
+                for call in seq(calls):
+                    c = obj(call)
+                    ref = val(c.get("StopPointRef"))
+                    if not ref or str(c.get("Cancellation", "")).lower() == "true":
+                        continue
+                    if val(c.get("DepartureBoardingActivity")).casefold() == "noboarding":
+                        continue
+                    rows = departures({"Siri": {"ServiceDelivery": {"StopMonitoringDelivery": {
+                        "MonitoredStopVisit": {"MonitoredVehicleJourney": {**j, "MonitoredCall": c}}
+                    }}}}, now, direction=direction)
+                    if not rows:
+                        continue
+                    if ref not in groups and len(groups) >= 300:
+                        continue
+                    dest = groups.setdefault(ref, {"id": ref, "name": "", "departures": {}})
+                    name = plain(c.get("StopPointName"), 90)
+                    if name:
+                        dest["name"] = name
+                    row = rows[0]
+                    row.pop("line_ref", None)
+                    key = (row["at"], row["destination"])
+                    if key not in dest["departures"] or row["estimated"]:
+                        dest["departures"][key] = row
+    result = []
+    for stop in sorted(groups.values(), key=lambda stop: (fold(stop["name"] or stop["id"]), stop["id"])):
+        rows = sorted(stop["departures"].values(), key=lambda row: row["at"])[:6]
+        result.append({**stop, "departures": rows})
+    return result
+
+
+def line_status(traffic_status, traffic):
+    if traffic_status != "ok":
+        return "unknown"
+    if any(fold(m["channel"]) == "perturbation" for m in traffic):
+        return "disrupted"
+    if any(fold(m["channel"]) != "commercial" for m in traffic):
+        return "notices"
+    return "clear"
+
+
 def messages(data, now):
     result = {}
     for d in deliveries(data, "GeneralMessageDelivery"):
@@ -167,7 +219,7 @@ async def request(http, key, product, params):
             body = bytearray()
             async for chunk in res.content.iter_chunked(32768):
                 body.extend(chunk)
-                if len(body) > MAX_BODY:
+                if len(body) > MAX_BODY * (3 if product == "requete-ligne" else 1):
                     raise PrimError("invalid")
             data = json.loads(body)
             if not isinstance(data, dict):
@@ -188,6 +240,7 @@ for i in range(1, 4):
         field(f"stop{i}", f"idfm.stop{i}", default="STIF:StopArea:SP:42587:" if i == 1 else "", help="idfm.stop_help"),
         field(f"line{i}", f"idfm.line{i}", default="", help="idfm.line_help"),
         field(f"direction{i}", f"idfm.direction{i}", default="", help="idfm.direction_help"),
+        field(f"whole{i}", f"idfm.whole{i}", kind="bool", default=False, help="idfm.whole_help"),
     ]
 
 
@@ -200,13 +253,17 @@ class IDFM(Plugin):
     private_storage = True
     interval = 20  # State evaluation when connected; HTTP is separately gated.
     settings = SETTINGS
+    credits = [("Île-de-France Mobilités · PRIM", "https://prim.iledefrance-mobilites.fr/")]
+    kinds = (("departures", "clock", 6, 4), ("traffic", "bell", 6, 4),
+             ("next", "clock", 4, 3), ("stops", "map-pin", 7, 5),
+             ("status", "alert", 4, 3), ("line", "list", 8, 6))
     widgets = [
-        dict(type=f"idfm.{k}", label=f"idfm.{k}", icon=icon, w=6, h=4,
-             fields=[field("slot", "idfm.favorite", kind="select", default="1", choices=SLOTS)])
-        for k, icon in (("departures", "clock"), ("traffic", "bell"))
+        dict(type=f"idfm.{k}", label=f"idfm.{k}", icon=icon, w=w, h=h,
+             fields=[] if k == "stops" else [
+                 field("slot", "idfm.favorite", kind="select", default="1", choices=SLOTS)])
+        for k, icon, w, h in kinds
     ]
-    presets = [preset("idfm.departures", "clock", "idfm.departures", w=6, h=4, slot="1"),
-               preset("idfm.traffic", "bell", "idfm.traffic", w=6, h=4, slot="1")]
+    presets = [preset(f"idfm.{k}", icon, f"idfm.{k}", w=w, h=h, slot="1") for k, icon, w, h in kinds]
 
     async def start(self):
         self._lock = asyncio.Lock()
@@ -214,6 +271,7 @@ class IDFM(Plugin):
         self._gate = {}
         self._blocked = {}
         self._seen = {}
+        self._line_parsed = {}
         self._snapshot = None
 
     async def configure(self):
@@ -263,27 +321,30 @@ class IDFM(Plugin):
                 slot = {"name": name[:70], "departures": [], "traffic": [], "updated": None,
                         "traffic_updated": None, "status": "unconfigured", "traffic_status": "no_line",
                         "disrupted": False, "minutes": None}
+                slot.update(line_ref=line, line_updated=None, line_status="line_disabled", line_board=[],
+                            service_status="unknown", direction=direction[:90])
                 slots[str(i)] = slot
-                if not stop:
+                if not stop and not line:
                     continue
-                if not STOP.fullmatch(stop) or (line and (not LINE.fullmatch(line) or len(line) > 50)) or len(direction) > 90:
-                    slot.update(status="bad_ref", traffic_status="bad_ref")
+                if (stop and not STOP.fullmatch(stop)) or (line and not LINE.fullmatch(line)) or len(direction) > 90:
+                    slot.update(status="bad_ref", traffic_status="bad_ref", line_status="bad_ref")
                     continue
                 if not key:
-                    slot.update(status="missing_key", traffic_status="missing_key")
+                    slot.update(status="missing_key", traffic_status="missing_key", line_status="missing_key")
                     continue
-                record, error = await self._fetch(key, "stop-monitoring", {"MonitoringRef": stop},
-                    lambda data: departures(data, now), now)
-                slot["status"] = error or "empty"
-                if record:
-                    slot["updated"], raw = record
-                    filtered = [row for row in raw if (not line or row["line_ref"].rstrip(":") == line.rstrip(":").casefold())
-                                and (not direction or fold(direction) in fold(row["destination"]))
-                                and row["at"] >= now - 20]
-                    slot["departures"] = [{k:v for k,v in row.items() if k != "line_ref"} for row in filtered[:6]]
-                    if filtered and not error:
-                        slot["status"] = "ok"
-                        slot["minutes"] = max(0, math.ceil((filtered[0]["at"] - now) / 60))
+                if stop:
+                    record, error = await self._fetch(key, "stop-monitoring", {"MonitoringRef": stop},
+                        lambda data: departures(data, now), now)
+                    slot["status"] = error or "empty"
+                    if record:
+                        slot["updated"], raw = record
+                        filtered = [row for row in raw if (not line or row["line_ref"].rstrip(":") == line.rstrip(":").casefold())
+                                    and (not direction or fold(direction) in fold(row["destination"]))
+                                    and row["at"] >= now - 20]
+                        slot["departures"] = [{k:v for k,v in row.items() if k != "line_ref"} for row in filtered[:6]]
+                        if filtered and not error:
+                            slot["status"] = "ok"
+                            slot["minutes"] = max(0, math.ceil((filtered[0]["at"] - now) / 60))
                 if line:
                     record, error = await self._fetch(key, "general-message", {"LineRef": line},
                         lambda data: messages(data, now), now)
@@ -293,6 +354,7 @@ class IDFM(Plugin):
                         slot["traffic"] = [m for m in raw if m["until"] is None or m["until"] >= now]
                         disruptive = {m["id"]: m for m in slot["traffic"] if fold(m["channel"]) == "perturbation"}
                         slot["disrupted"] = bool(disruptive) and not error
+                        slot["service_status"] = line_status(slot["traffic_status"], slot["traffic"])
                         if not error:
                             first = line not in self._seen
                             seen = self._seen.setdefault(line, set())
@@ -302,6 +364,27 @@ class IDFM(Plugin):
                             if len(seen) > 256:
                                 seen.clear()
                             seen.update(disruptive)
+                    if cfg.get(f"whole{i}"):
+                        params = {"LineRef": line}
+                        record, error = await self._fetch(key, "requete-ligne", params,
+                            lambda data: data, now)
+                        slot["line_status"] = error or "empty"
+                        if record:
+                            slot["line_updated"], raw = record
+                            cache_id = (line, direction)
+                            cached = self._line_parsed.get(cache_id)
+                            if cached is None or cached[0] != slot["line_updated"]:
+                                try:
+                                    cached = (slot["line_updated"], line_stops(raw, now, line, direction), "")
+                                except PrimError as e:
+                                    cached = (slot["line_updated"], [], e.code)
+                                self._line_parsed[cache_id] = cached
+                            slot["line_board"] = cached[1]
+                            slot["line_status"] = error or cached[2] or ("ok" if cached[1] else "empty")
+                elif cfg.get(f"whole{i}"):
+                    slot["line_status"] = "no_line"
+            active = {str(cfg.get(f"line{i}") or "").strip() for i in range(1, 4)}
+            self._line_parsed = {k: v for k, v in self._line_parsed.items() if k[0] in active}
             payload = {"slots": slots}
             if payload != self._snapshot:
                 self._snapshot = payload
