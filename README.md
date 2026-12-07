@@ -50,9 +50,11 @@ Service notices use a separate icon and colour. Auth errors, rate limits and con
 
 The [standard PRIM plan](https://prim.iledefrance-mobilites.fr/fr/notre-offre) allows **1,000 requests per day for each** of the products used here: next departures at one stop, departures for one line, and screen traffic messages. Stop and screen-message requests also have a documented default limit of **5 per second**. Check **Ma consommation API** in PRIM if you share the key with other apps.
 
-With one request every five minutes, one stop uses about **288 requests in 24 hours**, or **96 in eight hours**. Three different stops use about **864 in 24 hours**. Three widgets watching the same stop still share one request, even with different line or direction filters. The same rule applies to multiple widgets watching the same line through the same endpoint.
+The extension counts **unique sources**, not widgets. At five minutes, one source costs about **288 calls in 24 hours**, or **96 in eight hours**. Several widgets at the same stop already share one fetch. Four distinct stops on one line share the line feed when it covers those stops. A line board can also supply nearby widgets that already track that line.
 
-There's no limit on how many lines or stops you can select. DashHub spreads requests out and refreshes less often as the number of unique sources grows. A large dashboard can show older data or wait for the next update. If PRIM sends a rate-limit response, DashHub waits before retrying. By default, DashHub fetches only while a display is connected. You can turn on background updates for automations.
+DashHub estimates continuous use at the normal cadence. If the estimate for an arrivals API exceeds **960 calls in 24 hours**, it uses the global arrivals feed where it can verify coverage. A global fetch every two minutes is about **720 calls per day**. The app keeps the departures it needs as the response arrives. If the feed is missing a stop or a line, it can use the narrower API for that source. It doesn't fan out to the other endpoints on a global rate-limit error. This happens in the background without new settings or notifications.
+
+The 24-hour figures are estimates, not the remaining quota on your PRIM account. The extension also limits its own call attempts per product during the current run. Restarts and other apps using your key can still affect your allowance. By default, DashHub fetches only while a display is connected. You can turn on background updates for automations.
 
 See [which PRIM feeds DashHub uses and when a bulk feed makes sense](docs/DATA_SOURCES.md).
 
@@ -75,7 +77,7 @@ For a reminder before leaving, check `seconds_remaining <= 180` and `estimated` 
 
 ## Data and icons
 
-Île-de-France Mobilités supplies the [line reference data](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/referentiel-des-lignes) and [stop catalogue](https://data.iledefrance-mobilites.fr/explore/dataset/arrets-lignes/) under ODbL 1.0. Directions come from the [published IDFM GTFS timetable](https://transport.data.gouv.fr/resources/80921), under the [Mobility Licence](https://prim.iledefrance-mobilites.fr/fr/licences). The bundled extracts were built on 7 December 2026 and remain under their source licences. A line or platform can change after the snapshot. Live results come from PRIM.
+Île-de-France Mobilités supplies the [line reference data](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/referentiel-des-lignes) and [stop catalogue](https://data.iledefrance-mobilites.fr/explore/dataset/arrets-lignes/) under ODbL 1.0. Directions come from the [published IDFM GTFS timetable](https://transport.data.gouv.fr/resources/80921), under the [Mobility Licence](https://prim.iledefrance-mobilites.fr/fr/licences). The [stop reference](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/arrets) and [stop relationships](https://prim.iledefrance-mobilites.fr/fr/jeux-de-donnees/relations) connect boarding points to their stop areas. The bundled extracts were built on 7 December 2026 and remain under their source licences. A line or platform can change after the snapshot. Live results come from PRIM.
 
 Vehicle pictograms are from [Remix Icon](https://remixicon.com/), the same icon set DashHub uses. The line numbers and letters use IDFM's published colours. See [the icon licence](REMIX-LICENSE.txt).
 
@@ -95,4 +97,4 @@ python scripts/check_automations.py /path/to/DashHub .
 python scripts/capture_screenshots.py /path/to/DashHub . docs/screenshots
 ```
 
-To rebuild the direction catalogue, download the official GTFS ZIP and run `python scripts/build_directions.py IDFM-gtfs.zip`. Rebuild the other catalogues with `scripts/build_line_catalog.py` and `scripts/build_stop_catalog.py`.
+To rebuild the direction catalogue, download the official GTFS ZIP and run `python scripts/build_directions.py IDFM-gtfs.zip`. Rebuild the other catalogues with `scripts/build_line_catalog.py`, `scripts/build_stop_catalog.py` and `python scripts/build_stop_relations.py arrets.json relations.json`.

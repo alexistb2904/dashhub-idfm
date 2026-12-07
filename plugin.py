@@ -19,6 +19,14 @@ import aiohttp
 from aiohttp import web
 from dashhub.api import Plugin, action, field, preset
 
+if __package__:
+    from .bulk_stream import journey_stream
+    from .network_plan import DAY, SOFT_LIMIT, GLOBAL_SECS, GLOBAL, LINE as LINE_PRODUCT, STOP as STOP_PRODUCT, TRAFFIC, cadence, daily_calls, plan_departures
+else:
+    from bulk_stream import journey_stream
+    from network_plan import DAY, SOFT_LIMIT, GLOBAL_SECS, GLOBAL, LINE as LINE_PRODUCT, STOP as STOP_PRODUCT, TRAFFIC, cadence, daily_calls, plan_departures
+
+
 ROOT = "https://prim.iledefrance-mobilites.fr/marketplace"
 INTERVAL = 300
 MAX_BODY = 2 * 1024 * 1024
@@ -154,46 +162,10 @@ def departures(data, now, line="", direction=""):
 
 
 def line_stops(data, now, line, direction=""):
-    groups = {}
-    for delivery in deliveries(data, "EstimatedTimetableDelivery"):
-        for frame in seq(delivery.get("EstimatedJourneyVersionFrame")):
-            for journey in seq(obj(frame).get("EstimatedVehicleJourney")):
-                j = obj(journey)
-                if (val(j.get("LineRef")).rstrip(":").casefold() != line.rstrip(":").casefold()
-                        or str(j.get("Cancellation", "")).lower() == "true"):
-                    continue
-                calls = j.get("EstimatedCalls")
-                if isinstance(calls, dict) and "EstimatedCall" in calls:
-                    calls = calls["EstimatedCall"]
-                for call in seq(calls):
-                    c = obj(call)
-                    ref = val(c.get("StopPointRef"))
-                    if not ref or str(c.get("Cancellation", "")).lower() == "true":
-                        continue
-                    if val(c.get("DepartureBoardingActivity")).casefold() == "noboarding":
-                        continue
-                    rows = departures({"Siri": {"ServiceDelivery": {"StopMonitoringDelivery": {
-                        "MonitoredStopVisit": {"MonitoredVehicleJourney": {**j, "MonitoredCall": c}}
-                    }}}}, now, direction=direction)
-                    if not rows:
-                        continue
-                    if ref not in groups and len(groups) >= 300:
-                        continue
-                    dest = groups.setdefault(ref, {"id": ref, "name": "", "departures": {}})
-                    name = plain(c.get("StopPointName"), 90)
-                    if name:
-                        dest["name"] = name
-                    row = rows[0]
-                    row.pop("line_ref", None)
-                    row.pop("destination_ref", None)
-                    key = (row["at"], row["destination"])
-                    if key not in dest["departures"] or row["estimated"]:
-                        dest["departures"][key] = row
-    result = []
-    for stop in sorted(groups.values(), key=lambda stop: (fold(stop["name"] or stop["id"]), stop["id"])):
-        rows = sorted(stop["departures"].values(), key=lambda row: row["at"])[:6]
-        result.append({**stop, "departures": rows})
-    return result
+    projection = DeparturesProjection(now, {}, {line})
+    for journey in etd_journeys(data):
+        projection.visit(journey)
+    return projection.board(line, direction) or []
 
 
 def line_status(traffic_status, traffic):
@@ -414,6 +386,166 @@ def widget_specs(deck, stops, directions):
     return specs, widgets
 
 
+def canonical_line(ref):
+    code = route_code(ref)
+    return f"STIF:Line::{code}:" if code else ""
+
+
+def exact_stop(ref):
+    match = re.fullmatch(r"STIF:Stop(Area:SP|Point:Q):(\d{1,14}):?", ref, re.IGNORECASE)
+    if not match:
+        return ""
+    return f"STIF:Stop{'Area:SP' if match[1].casefold() == 'area:sp' else 'Point:Q'}:{match[2]}:"
+
+
+def etd_journeys(data):
+    for delivery in deliveries(data, "EstimatedTimetableDelivery"):
+        frames = delivery.get("EstimatedJourneyVersionFrame", delivery.get("estimatedJourneyVersionFrame"))
+        for frame in seq(frames):
+            yield from seq(obj(frame).get("EstimatedVehicleJourney", obj(frame).get("estimatedVehicleJourney")))
+
+
+class DeparturesProjection:
+    def __init__(self, now, wanted, whole, unfiltered=()):
+        self.now, self.wanted, self.whole = now, wanted, whole
+        self.unfiltered = frozenset(unfiltered)
+        self.lines = defaultdict(dict)
+        self.board_counts = defaultdict(int)
+        self.retained = self.retained_rows = 0
+
+    def visit(self, journey):
+        j = obj(journey)
+        line = canonical_line(val(j.get("LineRef")))
+        if not line or (not self.unfiltered and line not in self.wanted and line not in self.whole):
+            return
+        expected = self.wanted.get(line, set())
+        wide = line in self.whole
+        table = self.lines.get(line)
+        calls = j.get("EstimatedCalls", j.get("estimatedCalls"))
+        if isinstance(calls, dict):
+            calls = calls.get("EstimatedCall", calls.get("estimatedCall", calls))
+        for call in seq(calls):
+            c = obj(call)
+            ref = exact_stop(val(c.get("StopPointRef")))
+            if not ref or (not wide and ref not in expected and ref not in self.unfiltered):
+                continue
+            at = next((stamp for k in ("ExpectedDepartureTime", "AimedDepartureTime",
+                                      "ExpectedArrivalTime", "AimedArrivalTime")
+                       if (stamp := timestamp(c.get(k))) is not None), None)
+            if at is None or not self.now - 20 <= at <= self.now + 86400:
+                continue
+            if table is None:
+                table = self.lines[line]
+            if ref not in table:
+                if self.retained >= 24000:
+                    continue
+                if wide and ref not in expected and ref not in self.unfiltered:
+                    if self.board_counts[line] >= 300:
+                        continue
+                    self.board_counts[line] += 1
+                self.retained += 1
+            item = table.setdefault(ref, {"id": ref, "name": "", "departures": {}, "truncated": False})
+            if name := plain(c.get("StopPointName"), 90):
+                item["name"] = name
+            if (str(j.get("Cancellation", "")).casefold() == "true"
+                    or str(c.get("Cancellation", "")).casefold() == "true"
+                    or val(c.get("DepartureBoardingActivity")).casefold() == "noboarding"
+                    or any(val(c.get(k)).casefold() in {"departed", "missed", "notexpected"}
+                           for k in ("DepartureStatus", "ArrivalStatus"))):
+                continue
+            rows = departures({"Siri": {"ServiceDelivery": {"StopMonitoringDelivery": {
+                "MonitoredStopVisit": {"MonitoredVehicleJourney": {**j, "MonitoredCall": c}}
+            }}}}, self.now)
+            if not rows:
+                continue
+            row = rows[0]
+            row["line_ref"] = line.casefold()
+            journey_id = val(obj(j.get("FramedVehicleJourneyRef")).get("DatedVehicleJourneyRef") or j.get("DatedVehicleJourneyRef"))
+            ident = (row["at"], row["destination"], journey_id)
+            group = fold(row["destination"]) or row["destination_ref"]
+            buckets = item["departures"]
+            if group not in buckets and len(buckets) >= 16:
+                item["truncated"] = True
+                continue
+            found = buckets.setdefault(group, {})
+            if ident not in found:
+                if len(found) < 8:
+                    if self.retained_rows >= 70000:
+                        item["truncated"] = True
+                        continue
+                    self.retained_rows += 1
+                found[ident] = row
+                if len(found) > 8:
+                    del found[max(found)]
+            elif row["estimated"]:
+                found[ident] = row
+
+    @staticmethod
+    def _rows(slot):
+        return [r for bucket in slot["departures"].values() for r in bucket.values()]
+
+    def stop(self, ref, requirements, broad=False):
+        rows = []
+        for line, alternatives in requirements.items():
+            table = self.lines.get(line, {})
+            if ref in table:
+                candidates = (ref,)
+            elif alternatives and all(x in table for x in alternatives):
+                candidates = alternatives
+            else:
+                return None
+            if any(table[k]["truncated"] for k in candidates):
+                return None
+            rows.extend(r for k in candidates for r in self._rows(table[k]))
+        if broad:
+            for line, table in self.lines.items():
+                if line not in requirements and ref in table:
+                    if table[ref]["truncated"]:
+                        return None
+                    rows.extend(self._rows(table[ref]))
+        return sorted(rows, key=lambda row: row["at"])
+
+    def board(self, line, direction=""):
+        if line not in self.lines or not self.lines[line]:
+            return None
+        result = []
+        for ref, slot in self.lines[line].items():
+            rows = sorted((v for v in self._rows(slot)
+                           if not direction or fold(direction) in fold(v["destination"])), key=lambda row: row["at"])
+            if rows:
+                result.append({"id": ref, "name": slot["name"], "departures": [
+                    {k: v for k, v in row.items() if k not in ("line_ref", "destination_ref")} for row in rows[:6]]})
+        return sorted(result, key=lambda entry: (fold(entry["name"] or entry["id"]), entry["id"]))
+
+
+async def request_projection(http, key, projection):
+    try:
+        async with http.get(ROOT + "/" + GLOBAL, params={"LineRef": "ALL"},
+                            headers={"apikey": key, "Accept": "application/json", "Accept-Encoding": "gzip"},
+                            timeout=aiohttp.ClientTimeout(total=40, sock_read=12), allow_redirects=False) as res:
+            if res.status in (401, 403):
+                raise PrimError("auth", 900)
+            if res.status == 429:
+                raise PrimError("quota", retry_after(res.headers.get("Retry-After")))
+            if res.status == 404:
+                raise PrimError("not_covered")
+            if res.status != 200:
+                raise PrimError("offline")
+            checked = 0
+            async for j in journey_stream(res.content.iter_chunked(65536)):
+                projection.visit(j)
+                checked += 1
+                if checked % 200 == 0:
+                    await asyncio.sleep(0)
+            if not projection.retained:
+                raise PrimError("not_covered", 600)
+            return projection
+    except (aiohttp.ClientError, TimeoutError):
+        raise PrimError("offline") from None
+    except (ValueError, UnicodeError):
+        raise PrimError("invalid") from None
+
+
 class IDFM(Plugin):
     id = "idfm"
     name = "idfm.name"
@@ -441,9 +573,12 @@ class IDFM(Plugin):
         self._gate = {}
         self._blocked = {}
         self._seen = {}
-        self._line_parsed = {}
         self._snapshot = None
-        self._request_offset = 0
+        self._request_offset = self._fallback_offset = 0
+        self._coverage_cache = None, {}
+        self._daily = defaultdict(deque)
+        self._network_plan = {}
+        self._effective_forecast = {}
         self._bursts = defaultdict(deque)
 
     async def configure(self):
@@ -602,14 +737,18 @@ class IDFM(Plugin):
             return cached, blocked[1]
         mono = monotonic()
         gate = self._gate.get(cache_key)
-        if gate and mono - gate[0] < INTERVAL:
+        refresh = GLOBAL_SECS if product == GLOBAL else INTERVAL
+        if gate and mono - gate[0] < refresh:
             return cached, gate[1]
         if not allow_fetch:
             return cached, gate[1] if gate else "pending"
         self._gate[cache_key] = (mono, "offline")
         try:
-            payload = await request(self.http, key, product, params)
-            record = (now, parser(payload))
+            if product == GLOBAL:
+                result = await request_projection(self.http, key, parser())
+            else:
+                result = parser(await request(self.http, key, product, params))
+            record = (now, result)
             self._cache[cache_key] = record
             self._gate[cache_key] = (mono, "")
             return record, ""
@@ -619,7 +758,8 @@ class IDFM(Plugin):
                 self._blocked[(product, digest)] = (now + e.backoff, e.code)
             return cached, e.code
 
-    async def _slot(self, name, stop, lines, direction, whole, traffic, key, now, paused, alerts):
+    async def _slot(self, name, stop, lines, direction, whole, traffic, key, now, paused, alerts,
+                    shared_stop=None, shared_board=None):
         slot = {"name": name[:70], "departures": [], "traffic": [], "updated": None,
                 "traffic_updated": None, "status": "unconfigured", "traffic_status": "no_line",
                 "disrupted": False, "minutes": None, "seconds_remaining": None,
@@ -641,8 +781,12 @@ class IDFM(Plugin):
             slot.update(status="paused", traffic_status="paused", line_status="paused")
             return slot
         if stop:
-            record, error = await self._fetch(key, "stop-monitoring", {"MonitoringRef": stop},
-                lambda data: departures(data, now), now, allow_fetch=False)
+            record, error = shared_stop or (None, "")
+            if not record or (error and error != "pending"):
+                fallback_record, fallback_error = await self._fetch(
+                    key, STOP_PRODUCT, {"MonitoringRef": stop}, None, now, allow_fetch=False)
+                if shared_stop is None or (fallback_record and (not record or fallback_record[0] >= record[0])):
+                    record, error = fallback_record, fallback_error
             slot["status"] = error or "empty"
             if record:
                 slot["updated"], raw = record
@@ -688,25 +832,129 @@ class IDFM(Plugin):
                         seen.clear()
                     seen.update(disruptive)
         if whole and line:
-            params = {"LineRef": line}
-            record, error = await self._fetch(key, "requete-ligne", params,
-                lambda data: data, now, allow_fetch=False)
-            slot["line_status"] = error or "empty"
+            record, error = shared_board or (None, "")
             if record:
-                slot["line_updated"], raw = record
-                cache_id = (line, direction)
-                cached = self._line_parsed.get(cache_id)
-                if cached is None or cached[0] != slot["line_updated"]:
-                    try:
-                        cached = (slot["line_updated"], line_stops(raw, now, line, direction), "")
-                    except PrimError as e:
-                        cached = (slot["line_updated"], [], e.code)
-                    self._line_parsed[cache_id] = cached
-                slot["line_board"] = cached[1]
-                slot["line_status"] = error or cached[2] or ("ok" if cached[1] else "empty")
+                slot["line_updated"], slot["line_board"] = record
+            else:
+                old, narrow_error = await self._fetch(key, LINE_PRODUCT, {"LineRef": line},
+                                                      None, now, allow_fetch=False)
+                if old:
+                    slot["line_updated"], projection = old
+                    board = projection.board(line, direction)
+                    slot["line_board"] = board or []
+                    error = narrow_error or ("not_covered" if board is None else "")
+                elif shared_board is None:
+                    error = narrow_error
+            slot["line_status"] = error or ("ok" if slot["line_board"] else "empty")
         elif whole:
             slot["line_status"] = "no_line"
         return slot
+
+    @cached_property
+    def quay_parents(self):
+        rows = {}
+        for file in sorted(Path(__file__).with_name("stop-relations").glob("*.json.gz")):
+            for quay, areas in json.loads(zlib.decompress(file.read_bytes(), 31)):
+                rows[quay] = areas
+        return rows
+
+    def _expected(self, watched):
+        watched = frozenset(watched)
+        if self._coverage_cache[0] == watched:
+            return self._coverage_cache[1]
+        match = {ref: defaultdict(set) for ref in watched}
+        if watched:
+            for code, directions in self.direction_index.items():
+                line = f"STIF:Line::{code}:"
+                for member in {ref for refs, _ in directions.values() for ref in refs}:
+                    ref = to_siri(member)
+                    if ref in match:
+                        match[ref][line].add(ref)
+                    if member.startswith("Q"):
+                        for area in self.quay_parents.get(member[1:], ()):
+                            parent = to_siri("A" + area)
+                            if parent in match:
+                                match[parent][line].add(ref)
+        self._coverage_cache = watched, match
+        return match
+
+    def _line_request(self, line, wanted, wide, now):
+        def parse(data):
+            projected = DeparturesProjection(now, {line: wanted}, {line} if wide else set())
+            for journey in etd_journeys(data):
+                projected.visit(journey)
+            return projected
+        return parse
+
+    async def _collect(self, requests, key, now, remaining, cursor, totals=None):
+        if not requests or not remaining:
+            return remaining, cursor
+        keys = list(requests)
+        start = cursor % len(keys)
+        examined = 0
+        deferred = None
+        batch = []
+        totals = totals or Counter(product for product, _, _ in keys)
+        mono = monotonic()
+        digest = hashlib.sha256(key.encode()).digest()
+        for p in list(self._daily):
+            marks = self._daily[p]
+            while marks and mono - marks[0] >= DAY:
+                marks.popleft()
+            if not marks:
+                self._daily.pop(p)
+
+        while examined < len(keys) and remaining:
+            request_key = keys[(start + examined) % len(keys)]
+            examined += 1
+            product, param, ref = request_key
+            if self._blocked.get((product, digest), (0, ""))[0] > now:
+                continue
+            attempt = self._gate.get((product, ((param, ref),)))
+            if attempt and mono - attempt[0] < cadence(product, totals[product], INTERVAL):
+                continue
+            day = self._daily[(product, digest)]
+            if len(day) >= SOFT_LIMIT:
+                continue
+            burst = self._bursts[product]
+            while burst and mono - burst[0] >= 1:
+                burst.popleft()
+            if len(burst) >= 4:
+                if deferred is None:
+                    deferred = (start + examined - 1) % len(keys)
+                continue
+            burst.append(mono)
+            day.append(mono)
+            batch.append(self._fetch(key, product, {param: ref}, requests[request_key], now))
+            remaining -= 1
+        if batch:
+            await asyncio.gather(*batch)
+        return remaining, deferred if deferred is not None else (start + examined) % len(keys)
+
+    async def _resolve_shared(self, key, now, scopes, plan, expected):
+        for _, stop, lines, direction, whole, _ in scopes:
+            if stop and stop in plan.stop_source:
+                product, required = plan.stop_source[stop]
+                ref = "ALL" if product == GLOBAL else required[0]
+                record, error = await self._fetch(key, product, {"LineRef": ref}, None, now, allow_fetch=False)
+                if record and now - record[0] <= 720:
+                    requirements = {line: expected.get(stop, {}).get(line, ()) for line in (lines or required)}
+                    rows = record[1].stop(stop, requirements, broad=not lines)
+                    direction_seen = not direction or not rows or any(
+                        direction_matches(*direction, r) if isinstance(direction, tuple)
+                        else fold(direction) in fold(r["destination"]) for r in rows)
+                    if rows is not None and direction_seen:
+                        yield ("stop", (stop, lines)), ((record[0], rows), error)
+                        continue
+                yield ("stop", (stop, lines)), (None, error or "not_covered")
+            if whole and lines and plan.line_source.get(lines[0]) == GLOBAL:
+                record, error = await self._fetch(key, GLOBAL, {"LineRef": "ALL"}, None, now, allow_fetch=False)
+                if record and now - record[0] <= 720:
+                    board = record[1].board(lines[0], direction)
+                    if board is not None:
+                        yield ("board", (lines[0], direction)), ((record[0], board), error)
+                        continue
+                yield ("board", (lines[0], direction)), (None, error or "not_covered")
 
     async def poll(self):
         async with self._lock:
@@ -720,67 +968,89 @@ class IDFM(Plugin):
             for i in range(1, 4):
                 stop, line, direction, name = (str(cfg.get(f"{k}{i}") or "").strip()
                                                 for k in ("stop", "line", "direction", "name"))
-                legacy[str(i)] = (name, stop, (line,) if line else (), direction, bool(cfg.get(f"whole{i}")), True)
+                legacy[str(i)] = (name, stop, (canonical_line(line) or line,) if line else (), direction,
+                                  bool(cfg.get(f"whole{i}")), True)
+            scopes = tuple(spec for spec in (*legacy.values(), *targets.values())
+                           if (not spec[1] or STOP.fullmatch(spec[1]))
+                           and all(LINE.fullmatch(ref) for ref in spec[2])
+                           and (not isinstance(spec[3], str) or len(spec[3]) <= 90))
+            stops = {stop for _, stop, _, _, _, _ in scopes if stop}
+            initial = plan_departures(scopes, lambda _stop: ())
+            may_share = bool(initial.stop_source) or max(initial.forecast.values()) > SOFT_LIMIT
+            expected = (await asyncio.to_thread(self._expected, stops)
+                        if may_share and stops and key and not paused else {})
+            plan = plan_departures(scopes, lambda stop: expected.get(stop, ()))
+            self._network_plan = plan.forecast
+            whole = set(plan.line_source)
+            wanted = defaultdict(set)
+            for stop, (_, lines) in plan.stop_source.items():
+                for line in lines:
+                    wanted[line].add(stop)
+                    wanted[line].update(expected.get(stop, {}).get(line, ()))
 
             requests = {}
-            for name, stop, lines, direction, whole, traffic in (*legacy.values(), *targets.values()):
-                if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or (isinstance(direction, str) and len(direction) > 90):
-                    continue
+            if plan.global_active:
+                broad = {stop for _, stop, lines, *_ in scopes if stop in plan.stop_source and not lines}
+                requests[(GLOBAL, "LineRef", "ALL")] = lambda: DeparturesProjection(now, wanted, whole, broad)
+            wide = {line for line, product in plan.line_source.items() if product == LINE_PRODUCT}
+            for _, stop, lines, _, line_board, traffic in scopes:
                 if stop:
-                    requests[("stop-monitoring", "MonitoringRef", stop)] = lambda data: departures(data, now)
+                    chosen = plan.stop_source.get(stop)
+                    if not chosen:
+                        requests[(STOP_PRODUCT, "MonitoringRef", stop)] = lambda data: departures(data, now)
+                    elif chosen[0] == LINE_PRODUCT:
+                        shared = chosen[1][0]
+                        requests[(LINE_PRODUCT, "LineRef", shared)] = self._line_request(
+                            shared, wanted[shared], shared in wide, now)
                 if lines and traffic:
-                    requests[("general-message", "LineRef", lines[0])] = lambda data: messages(data, now)
-                if lines and whole:
-                    requests[("requete-ligne", "LineRef", lines[0])] = lambda data: data
+                    requests[(TRAFFIC, "LineRef", lines[0])] = lambda data: messages(data, now)
+                if lines and line_board and lines[0] in wide:
+                    line = lines[0]
+                    requests[(LINE_PRODUCT, "LineRef", line)] = self._line_request(
+                        line, wanted[line], True, now)
 
-            if key and not paused and requests:
-                keys = list(requests)
-                start = self._request_offset % len(keys)
-                examined = 0
-                deferred = None
-                remaining = 8
-                batch = []
-                totals = Counter(product for product, _, _ in keys)
-                mono = monotonic()
-                digest = hashlib.sha256(key.encode()).digest()
-                while examined < len(keys) and remaining:
-                    request_key = keys[(start + examined) % len(keys)]
-                    examined += 1
-                    product, param, ref = request_key
-                    if self._blocked.get((product, digest), (0, ""))[0] > now:
+            shared = {}
+            fallback = {}
+            if key and not paused:
+                remaining, self._request_offset = await self._collect(requests, key, now, 8, self._request_offset)
+                shared = {k: v async for k, v in self._resolve_shared(key, now, scopes, plan, expected)}
+                for (kind, config), (record, error) in shared.items():
+                    if record:
                         continue
-                    interval = max(INTERVAL, math.ceil(86400 * totals[product] / 960))
-                    attempt = self._gate.get((product, ((param, ref),)))
-                    if attempt and mono - attempt[0] < interval:
+                    if error not in {"not_covered", "no_data", "invalid", "offline"}:
                         continue
-                    tick = monotonic()
-                    burst = self._bursts[product]
-                    while burst and tick - burst[0] >= 1:
-                        burst.popleft()
-                    if len(burst) >= 4:
-                        if deferred is None:
-                            deferred = (start + examined - 1) % len(keys)
-                        continue
-                    burst.append(tick)
-                    batch.append(self._fetch(key, product, {param: ref}, requests[request_key], now))
-                    remaining -= 1
-                if batch:
-                    await asyncio.gather(*batch)
-                self._request_offset = deferred if deferred is not None else (start + examined) % len(keys)
+                    ref = config[0]
+                    if kind == "stop":
+                        req = (STOP_PRODUCT, "MonitoringRef", ref)
+                        if req not in requests:
+                            fallback[req] = lambda data: departures(data, now)
+                    else:
+                        fallback[(LINE_PRODUCT, "LineRef", ref)] = self._line_request(ref, set(), True, now)
+                combined = {**requests, **fallback}
+                count = Counter(req[0] for req in combined)
+                remaining, self._fallback_offset = await self._collect(
+                    fallback, key, now, remaining, self._fallback_offset, count)
+            else:
+                combined = requests
 
-            visible = {}
-            for ident, spec in targets.items():
-                visible[ident] = await self._slot(*spec, key, now, paused, bool(cfg.get("alerts")))
-            slots = {}
-            for ident, spec in legacy.items():
-                slots[ident] = await self._slot(*spec, key, now, paused, bool(cfg.get("alerts")))
-            active = {(product, ((param, ref),)) for product, param, ref in requests}
-            self._cache = {k: v for k, v in self._cache.items() if k in active}
-            self._gate = {k: v for k, v in self._gate.items() if k in active}
-            active_parse = {(lines[0], direction) for _, _, lines, direction, whole, _
-                            in (*legacy.values(), *targets.values()) if lines and whole}
-            self._line_parsed = {k: v for k, v in self._line_parsed.items() if k in active_parse}
-            active_alerts = {ref for product, _, ref in requests if product == "general-message"}
+            self._effective_forecast = {
+                product: daily_calls(count, cadence(product, count, INTERVAL))
+                for product, count in Counter(item[0] for item in combined).items()
+            }
+
+            async def render(spec):
+                _, stop, lines, direction, whole, _ = spec
+                dep = shared.get(("stop", (stop, lines)))
+                board = shared.get(("board", (lines[0], direction))) if whole and lines else None
+                return await self._slot(*spec, key, now, paused, bool(cfg.get("alerts")), dep, board)
+
+            visible = {ident: await render(spec) for ident, spec in targets.items()}
+            slots = {ident: await render(spec) for ident, spec in legacy.items()}
+            active = {(product, ((param, ref),)) for product, param, ref in combined}
+            active_alerts = {ref for product, _, ref in combined if product == TRAFFIC}
+            self._cache = {k: v for k, v in self._cache.items() if k in active or k[0] == STOP_PRODUCT
+                           and k[1][0][1] in stops and now - v[0] <= 720}
+            self._gate = {k: v for k, v in self._gate.items() if k in active or monotonic() - v[0] < INTERVAL}
             self._seen = {k: v for k, v in self._seen.items() if k in active_alerts}
             payload = {"slots": slots, "targets": visible, "widgets": {
                 k: {"targets": refs, "items": [automation_view(visible[ref]) for ref in refs]}

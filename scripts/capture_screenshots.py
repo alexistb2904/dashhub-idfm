@@ -47,12 +47,15 @@ async def fake(http, key, product, params):
         kind, payload = "GeneralMessageDelivery", {"InfoMessage":items}
     elif product == "requete-ligne":
         route = ["Châtelet","Concorde","Hôtel de Ville","Louvre–Rivoli","Palais Royal","Tuileries"]
-        calls = [{"StopPointRef":{"value":"STIF:StopPoint:Q:"+str(9000+i)+":"},
-                  "StopPointName":[{"value":name}],"ExpectedDepartureTime":stamp(now+105+i*75)}
-                  for i,name in enumerate(route)]
-        journey = {"LineRef":{"value":line},"DestinationName":[{"value":"La Défense"}],
-                   "PublishedLineName":[{"value":"M1"}],"EstimatedCalls":{"EstimatedCall":calls}}
-        kind, payload = "EstimatedTimetableDelivery", {"EstimatedJourneyVersionFrame":[{"EstimatedVehicleJourney":[journey]}]}
+        journeys = []
+        for n, delay in enumerate((25, 130, 575)):
+            calls = [{"StopPointRef":{"value":"STIF:StopArea:SP:42587:" if i == 0 else "STIF:StopPoint:Q:"+str(9000+i)+":"},
+                      "StopPointName":[{"value":name}],
+                      ("ExpectedDepartureTime" if n < 2 else "AimedDepartureTime"):stamp(now+delay+i*75)}
+                     for i,name in enumerate(route)]
+            journeys.append({"LineRef":{"value":line},"DestinationName":[{"value":"La Défense"}],
+                             "PublishedLineName":[{"value":"M1"}],"EstimatedCalls":{"EstimatedCall":calls}})
+        kind, payload = "EstimatedTimetableDelivery", {"EstimatedJourneyVersionFrame":[{"EstimatedVehicleJourney":journeys}]}
     else:
         offset = 0 if stop.endswith("42587:") else 125 if stop.endswith("90001:") else 280
         destination = {"C01742": "Cergy-le-Haut", "C01743": "Robinson"}.get(line.split(":")[-2], "La Défense")
@@ -70,6 +73,9 @@ def with_fixture(self):
     plugin = self.plugins["idfm"]
     module = sys.modules[plugin.__class__.__module__]
     module.request = fake
+    def no_live_global(*args):
+        raise AssertionError("This capture fixture must not call PRIM")
+    module.request_projection = no_live_global
     module.INTERVAL = 1
     plugin.interval = 2
 
@@ -88,11 +94,12 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
     folder = root / "extensions/idfm"
     folder.mkdir(parents=True)
     (root / "plugins").mkdir()
-    for name in ("plugin.py","dashhub.json","widget.js","widget.css","line-catalog.json","line-details.json.gz"):
+    for name in ("plugin.py","network_plan.py","bulk_stream.py","dashhub.json","widget.js","widget.css","line-catalog.json","line-details.json.gz"):
         shutil.copyfile(EXT / name, folder / name)
     shutil.copytree(EXT / "locales", folder / "locales")
     shutil.copytree(EXT / "stop-catalog", folder / "stop-catalog")
     shutil.copytree(EXT / "direction-catalog", folder / "direction-catalog")
+    shutil.copytree(EXT / "stop-relations", folder / "stop-relations")
     (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:",
         "stop1":"STIF:StopArea:SP:42587:","name1":"Châtelet",
         "name2":"Châtelet–Les Halles","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01742:",

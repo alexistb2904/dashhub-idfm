@@ -16,11 +16,13 @@ PRIM also lists one-off services for route planning, timetables, stop areas, and
 
 ## What I'd ship
 
-**Departures:** keep the per-stop and per-line requests for normal setups. For the same stop, use one request even if three widgets show different lines. A new line from that stop can display immediately from its existing cache. A new stop can be fetched on its own; there's no need to download the whole network. The current extension does not switch to a bulk feed.
+**Departures:** normal dashboards use per-stop requests with a shared cache. Four distinct stops on the same line can use one line request; a line board already on the dashboard also makes the line feed available to other widgets. A new line at an already cached stop does not require another request.
 
 **Traffic:** start by testing the dedicated bulk disruptions feed for multi-line setups. Keep just the active incidents that touch watched lines. No matching incident in a bulk response isn't enough to mark an unverified line clear. For the existing screen feed, distinguish supported responses with no active message, explicit unsupported or unrecognized references, and a response that has no data. [SIRI France](https://normes.transport.data.gouv.fr/normes/siri/profil-france/) treats a missing topic's data separately from a successful delivery.
 
-**Many stops:** make global EstimatedTimetable an option only if authenticated samples show that it fits the dashboard. Request gzip, parse incrementally, save the next few useful departures per watched stop and line, and discard the rest. Place limits on bytes, time, and stored results. Don't keep the parsed network in RAM. If a freshly added line must appear immediately, fetch that line once or wait for the next scheduled bulk pull. A bounded disk cache is another option, but only if measurements show replaying it is worth it.
+**Many stops:** when the normal cadence would exceed 960 daily calls for either arrivals product, the extension switches eligible sources to global EstimatedTimetable. It requests compressed data and reads one journey at a time. It keeps only departures for watched stops or line boards, and bounds the body, read time, and retained rows. If no counterpart for a stop or line was returned, a targeted fallback can fill that gap. Planned coverage comes from the IDFM catalogue; a matching stop or its verified boarding points must also be present in the feed. A 429 or an authorization error does not fan out into new fallback requests. The switch itself generates no notification.
+
+**What hasn't been verified:** first-party documentation and simulated responses cover the planner and parser. No authenticated production sample was available for estimating response bytes, confirming each line's usable coverage, or verifying actual refresh latency.
 
 ## Quota and data cost
 

@@ -55,11 +55,11 @@ def alert(ref, msg, end=NOW+600):
 def route_timetable():
     j = {"LineRef": {"value": LINE}, "DestinationName": [{"value": "La Défense"}],
          "EstimatedCalls": {"EstimatedCall": [
-             {"StopPointName": [{"value": "Châtelet"}], "StopPointRef": {"value": "Q:1"},
+             {"StopPointName": [{"value": "Châtelet"}], "StopPointRef": {"value": "STIF:StopPoint:Q:1:"},
               "ExpectedDepartureTime": date(NOW + 60)},
-             {"StopPointName": [{"value": "Concorde"}], "StopPointRef": {"value": "Q:2"},
+             {"StopPointName": [{"value": "Concorde"}], "StopPointRef": {"value": "STIF:StopPoint:Q:2:"},
               "AimedDepartureTime": date(NOW + 120)},
-             {"StopPointName": [{"value": "Not served"}], "StopPointRef": {"value": "Q:3"},
+             {"StopPointName": [{"value": "Not served"}], "StopPointRef": {"value": "STIF:StopPoint:Q:3:"},
               "Cancellation": True, "ExpectedDepartureTime": date(NOW + 180)}]}}
     return wrap("EstimatedTimetableDelivery", "EstimatedJourneyVersionFrame",
                 [{"EstimatedVehicleJourney": [j, {**j, "LineRef": {"value": "STIF:Line::C01234:"}}]}])
