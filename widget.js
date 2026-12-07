@@ -39,14 +39,14 @@ function Empty({ status = "unconfigured" }) {
   return html`<p class="dh-idfm-empty">${t("idfm." + status)}</p>`;
 }
 
-const silhouettes = {
-  metro: "M5 11V5Q5 3 8 3h4q3 0 3 2v6q0 2-2 2H7q-2 0-2-2ZM5 8h10M7 16l2-3m4 0 2 3M7.5 10.5h.1m4.8 0h.1",
-  rer: "M4 10V6q0-3 6-3t6 3v4l-2 3H6Zm0-3h12M6 16l2-3m4 0 2 3M6.5 10h1m5 0h1",
-  train: "M4 12V6q0-3 6-3h2q4 0 4 3v6ZM4 8h12M6 16l2-4m4 0 2 4",
-  tram: "m7 4 3-2 3 2M5 13V7q0-2 2-2h6q2 0 2 2v6ZM5 9h10M7 15l-1 1m7-1 1 1",
-  bus: "M3 13V6q0-2 2-2h10q2 0 2 2v7ZM3 8h14M5 13v2m10-2v2M5.5 10.5h.1m8.8 0h.1",
-  cableway: "m2 5 16-3M10 4v4M5 8h10l1 5-2 3H6l-2-3ZM5 11h10",
-  funicular: "M4 12V7l10-4 2 3v6ZM4 9h12M2 16l16-3"
+const transportIcons = {
+  "metro": "M17.2 20L19 21.5V22H5V21.5L6.8 20H5C3.89543 20 3 19.1046 3 18V7C3 4.79086 4.79086 3 7 3H17C19.2091 3 21 4.79086 21 7V18C21 19.1046 20.1046 20 19 20H17.2ZM13 5V11H19V7C19 5.89543 18.1046 5 17 5H13ZM11 5H7C5.89543 5 5 5.89543 5 7V11H11V5ZM19 13H5V18H19V13ZM7.5 17C6.67157 17 6 16.3284 6 15.5C6 14.6716 6.67157 14 7.5 14C8.32843 14 9 14.6716 9 15.5C9 16.3284 8.32843 17 7.5 17ZM16.5 17C15.6716 17 15 16.3284 15 15.5C15 14.6716 15.6716 14 16.5 14C17.3284 14 18 14.6716 18 15.5C18 16.3284 17.3284 17 16.5 17Z",
+  "rer": "M17.2 20L19 21.5V22H5V21.5L6.8 20H5C3.89543 20 3 19.1046 3 18V7C3 4.79086 4.79086 3 7 3H17C19.2091 3 21 4.79086 21 7V18C21 19.1046 20.1046 20 19 20H17.2ZM7 5C5.89543 5 5 5.89543 5 7V18H19V7C19 5.89543 18.1046 5 17 5H7ZM12 17C10.8954 17 10 16.1046 10 15C10 13.8954 10.8954 13 12 13C13.1046 13 14 13.8954 14 15C14 16.1046 13.1046 17 12 17ZM6 7H18V11H6V7Z",
+  "train": "M17.2 20L19 21.5V22H5V21.5L6.8 20H5C3.89543 20 3 19.1046 3 18V7C3 4.79086 4.79086 3 7 3H17C19.2091 3 21 4.79086 21 7V18C21 19.1046 20.1046 20 19 20H17.2ZM7 5C5.89543 5 5 5.89543 5 7V18H19V7C19 5.89543 18.1046 5 17 5H7ZM12 17C10.8954 17 10 16.1046 10 15C10 13.8954 10.8954 13 12 13C13.1046 13 14 13.8954 14 15C14 16.1046 13.1046 17 12 17ZM6 7H18V11H6V7Z",
+  "tram": "M17.2 20L19 21.5V22H5V21.5L6.8 20H5C3.89543 20 3 19.1046 3 18V7C3 4.79086 4.79086 3 7 3H17C19.2091 3 21 4.79086 21 7V18C21 19.1046 20.1046 20 19 20H17.2ZM7 5C5.89543 5 5 5.89543 5 7V18H19V7C19 5.89543 18.1046 5 17 5H7ZM12 17C10.8954 17 10 16.1046 10 15C10 13.8954 10.8954 13 12 13C13.1046 13 14 13.8954 14 15C14 16.1046 13.1046 17 12 17ZM6 7H18V11H6V7Z",
+  "bus": "M17 20H7V21C7 21.5523 6.55228 22 6 22H5C4.44772 22 4 21.5523 4 21V20H3V12H2V8H3V5C3 3.89543 3.89543 3 5 3H19C20.1046 3 21 3.89543 21 5V8H22V12H21V20H20V21C20 21.5523 19.5523 22 19 22H18C17.4477 22 17 21.5523 17 21V20ZM19 12V5H5V12H19ZM19 14H5V18H19V14ZM6 15H10V17H6V15ZM14 15H18V17H14V15Z",
+  "cableway": "M4 15V8.5C4 6.01472 6.01472 4 8.5 4C10.9853 4 13 6.01472 13 8.5V15.5C13 16.8807 14.1193 18 15.5 18C16.8807 18 18 16.8807 18 15.5V8.82929C16.8348 8.41746 16 7.30622 16 6C16 4.34315 17.3431 3 19 3C20.6569 3 22 4.34315 22 6C22 7.30622 21.1652 8.41746 20 8.82929V15.5C20 17.9853 17.9853 20 15.5 20C13.0147 20 11 17.9853 11 15.5V8.5C11 7.11929 9.88071 6 8.5 6C7.11929 6 6 7.11929 6 8.5V15H9L5 20L1 15H4ZM19 7C19.5523 7 20 6.55228 20 6C20 5.44772 19.5523 5 19 5C18.4477 5 18 5.44772 18 6C18 6.55228 18.4477 7 19 7Z",
+  "funicular": "M4 15V8.5C4 6.01472 6.01472 4 8.5 4C10.9853 4 13 6.01472 13 8.5V15.5C13 16.8807 14.1193 18 15.5 18C16.8807 18 18 16.8807 18 15.5V8.82929C16.8348 8.41746 16 7.30622 16 6C16 4.34315 17.3431 3 19 3C20.6569 3 22 4.34315 22 6C22 7.30622 21.1652 8.41746 20 8.82929V15.5C20 17.9853 17.9853 20 15.5 20C13.0147 20 11 17.9853 11 15.5V8.5C11 7.11929 9.88071 6 8.5 6C7.11929 6 6 7.11929 6 8.5V15H9L5 20L1 15H4ZM19 7C19.5523 7 20 6.55228 20 6C20 5.44772 19.5523 5 19 5C18.4477 5 18 5.44772 18 6C18 6.55228 18.4477 7 19 7Z"
 };
 const hex = /^[0-9a-f]{6}$/i;
 
@@ -70,11 +70,10 @@ function LineBadge({ identity, fallback }) {
     const readable = f !== null && (Math.max(l, f) + .05) / (Math.min(l, f) + .05) >= 4.5;
     style = { "--dh-line-bg": "#" + color, "--dh-line-fg": "#" + (readable ? ink : l >= .179 ? "000000" : "ffffff") };
   }
-  const glyph = Object.prototype.hasOwnProperty.call(silhouettes, mode) ? silhouettes[mode] : null;
+  const glyph = Object.prototype.hasOwnProperty.call(transportIcons, mode) ? transportIcons[mode] : null;
   const fullName = glyph ? t("idfm.mode_" + mode) + " " + name : name;
   return html`<span class="dh-idfm-badge" style=${style} data-mode=${mode} role="img" aria-label=${fullName} title=${fullName}>
-    ${glyph && html`<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
-      stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${glyph}/></svg>`}
+    ${glyph && html`<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d=${glyph}/></svg>`}
     <span class="dh-idfm-index">${index}</span>
   </span>`;
 }
@@ -102,6 +101,8 @@ function Departures({ rows, stamp, stale }) {
   </ul>`;
 }
 
+const coverageLabel = (reason) => ["not_covered", "no_data"].includes(reason) ? "idfm.traffic_" + reason : null;
+
 function RouteGroups({ entries, variant, stamp }) {
   const whole = variant === "line";
   const values = entries.map(([,slot]) => whole ? slot.line_updated : slot.traffic_updated).filter((at) => fresh(at, stamp));
@@ -126,7 +127,7 @@ function RouteGroups({ entries, variant, stamp }) {
           <div class="dh-idfm-group-title">
             <${LineBadge} identity=${slot.identity} fallback=${slot.name} />
             ${variant === "status" && html`<div class="dh-idfm-status" data-status=${severity}>
-              <${Icon} name=${glyph} size=${16} /><b>${t(severity === "unknown" ? "idfm." + unavailable : statusLabel)}</b>
+              <${Icon} name=${glyph} size=${16} /><b>${t(severity === "unknown" ? coverageLabel(unavailable) || "idfm." + unavailable : statusLabel)}</b>
             </div>`}
           </div>
           ${whole && (stops.length ? html`<ul class="dh-idfm-rows dh-idfm-compare">
@@ -152,7 +153,7 @@ function Board({ w, variant = "departures" }) {
   const data = state.value.idfm || {};
   const slots = data.slots || {};
   const widget = data.widgets?.[w.id];
-  const hasSelection = w.stop_query != null || w.stop != null || w.stops != null || w.lines != null;
+  const hasSelection = ["route", "towards", "town", "stop_query", "stop", "stops", "lines"].some((key) => w[key] != null);
   const legacy = w.slot != null && !hasSelection;
   const entries = (widget?.targets || []).flatMap((key) => data.targets?.[key] ? [[key, data.targets[key]]] : []);
   const id = String(w.slot ?? "1");
@@ -163,7 +164,7 @@ function Board({ w, variant = "departures" }) {
     const pick = line || traffic ? "pick_line_first" : "pick_stop_first";
     const configured = line || traffic ? w.lines?.length : w.stop || w.stops?.length;
     return html`<div class="dh-idfm"><${Heading} title=${t("idfm." + variant)} />
-      <${Empty} status=${configured ? "pending" : pick} /></div>`;
+      <${Empty} status=${configured ? widget && !traffic && !line ? "choose_stop_again" : "pending" : pick} /></div>`;
   }
   if (entries.length > 1 && (line || traffic)) return html`<${RouteGroups} entries=${entries} variant=${variant} stamp=${stamp} />`;
   const updated = line ? s?.line_updated : traffic ? s?.traffic_updated : s?.updated;
@@ -187,8 +188,8 @@ function Board({ w, variant = "departures" }) {
   if (variant === "status") {
     content = html`<div class="dh-idfm-status" data-status=${stateType}>
       <${Icon} name=${glyph} size=${23} />
-      <div><b>${t(statusLabel)}</b>
-      <small>${stateType === "unknown" ? t("idfm." + minor) : t("idfm.route_scope")}</small></div>
+      <div><b>${t(coverageLabel(minor) || statusLabel)}</b>
+      ${!coverageLabel(minor) && html`<small>${stateType === "unknown" ? t("idfm." + minor) : t("idfm.route_scope")}</small>`}</div>
     </div>`;
   } else if (variant === "next") {
     const next = passages[0];

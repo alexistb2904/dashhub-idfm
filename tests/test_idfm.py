@@ -99,7 +99,7 @@ class Parsing(unittest.TestCase):
         data={"Siri":{"ServiceDelivery":{"StopMonitoringDelivery":[{"Status":"false"}]}}}
         with self.assertRaises(p.PrimError) as cx:
             p.departures(data,NOW)
-        self.assertEqual(cx.exception.code,"not_covered")
+        self.assertEqual(cx.exception.code,"invalid")
 
     def test_whole_line_groups_only_valid_departures(self):
         rows = p.line_stops(route_timetable(), NOW, LINE, "la defense")
@@ -160,8 +160,55 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Châtelet" in x["label"] and p.STOP.fullmatch(x["value"]) for x in found))
         chosen = found[0]["value"]
         kept = json.loads((await ext.stops(types.SimpleNamespace(query={"q": "", "keep": chosen}))).text)
-        self.assertEqual([x["value"] for x in kept], [chosen])
+        self.assertEqual([x["value"] for x in kept], ["", chosen])
         self.assertEqual(ext.http.calls, [])
+
+    async def test_bus_178_uses_the_platform_for_the_selected_terminus(self):
+        route = "STIF:Line::C01199:"
+        direction = "C01199|La Défense"
+        right = "STIF:StopPoint:Q:420561:"
+        wrong = "STIF:StopPoint:Q:420562:"
+        http = Http(Response(200, timetable(visit("La Défense (voie Perronet Nord)", 180, line=route),
+                                           visit("Gare de Gennevilliers RER", 100, line=route))))
+        ext = await self.make(http, {"key": KEY})
+        options = json.loads((await ext.directions(types.SimpleNamespace(query={"route": route}))).text)
+        self.assertIn("La Défense", {o["label"] for o in options})
+        filtered = json.loads((await ext.stops(types.SimpleNamespace(query={"route": route, "towards": direction}))).text)
+        found = [o for o in filtered if "Deslandes - Caboeufs" in o["label"]]
+        self.assertEqual([(o["value"], o["hint"]) for o in found], [(right, "La Défense")])
+        self.assertNotIn(wrong, [o["value"] for o in filtered])
+        widget = {"id": "sample", "type": "idfm.next", "route": route, "towards": direction, "stop": wrong}
+        ext.host.deck = {"pages": [{"widgets": [widget]}]}
+        with patch.object(p.time, "time", return_value=NOW):
+            self.assertEqual((await ext.poll())["widgets"]["sample"]["targets"], [])
+            self.assertFalse(http.calls)
+            widget["stop"] = right
+            out = await ext.poll()
+        self.assertEqual(http.calls[0][1]["params"], {"MonitoringRef": right})
+        self.assertEqual(out["widgets"]["sample"]["items"][0]["next_destination"], "La Défense (voie Perronet Nord)")
+        self.assertTrue(p.direction_matches("Gare de Gennevilliers - RER", (), {"destination": "Gennevilliers RER"}))
+        self.assertTrue(p.direction_matches("La Défense", ("23722",), {"destination_ref": "STIF:StopPoint:Q:23722:"}))
+
+    async def test_clear_disrupted_uncovered_and_no_data_are_separate(self):
+        refs = [f"STIF:Line::C{i:05}:" for i in range(1, 5)]
+        true_feed = lambda rows: wrap("GeneralMessageDelivery", "InfoMessage", rows)
+        def unavailable(reason):
+            return {"Siri": {"ServiceDelivery": {"GeneralMessageDelivery": [
+                {"Status": False, "ErrorCondition": {reason: {"Description": "Fixture"}}}]}}}
+        http = Http(Response(200, true_feed([])), Response(200, true_feed([alert("x", "Work")])),
+                    Response(200, unavailable("InvalidDataReferencesError")),
+                    Response(200, unavailable("NoInfoForTopicError")))
+        ext = await self.make(http, {"key": KEY})
+        ext.host.deck = {"pages": [{"widgets": [{"id": "status", "type": "idfm.status",
+                                                 "lines": [{"value": ref} for ref in refs]}]}]}
+        with patch.object(p.time, "time", return_value=NOW):
+            items = (await ext.poll())["widgets"]["status"]["items"]
+        self.assertEqual([item["service_status"] for item in items], ["clear", "disrupted", "not_covered", "no_data"])
+        self.assertEqual([item["traffic_available"] for item in items], [True, True, False, False])
+        self.assertEqual([item["disrupted"] for item in items], [False, True, False, False])
+        with self.assertRaises(p.PrimError) as cx:
+            p.messages({"Siri": {"ServiceDelivery": {"GeneralMessageDelivery": [{"Status": True}]}}}, NOW)
+        self.assertEqual(cx.exception.code, "no_data")
 
     async def test_shared_sources_across_new_widgets(self):
         second = "STIF:Line::C01742:"

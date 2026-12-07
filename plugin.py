@@ -92,16 +92,35 @@ class PrimError(Exception):
         super().__init__(code)
 
 
+def delivery_error(delivery):
+    error = delivery.get("ErrorCondition", delivery.get("errorCondition"))
+    status = delivery.get("Status", delivery.get("status", ""))
+    if not error and str(status).lower() != "false":
+        return ""
+    keys = {fold(k.rsplit(":", 1)[-1]) for k in obj(error)}
+    if keys & {"invaliddatareferenceserror", "unknownlineerror", "capabilitynotsupportederror"}:
+        return "not_covered"
+    if "noinfofortopicerror" in keys:
+        return "no_data"
+    if "servicenotavailableerror" in keys:
+        return "offline"
+    if "accessnotallowederror" in keys:
+        return "auth"
+    return "invalid"
+
+
 def deliveries(data, family):
     delivery = obj(obj(data.get("Siri", data.get("siri"))).get("ServiceDelivery",
                    obj(data.get("siri")).get("serviceDelivery")))
     raw = delivery.get(family, delivery.get(family[:1].lower() + family[1:]))
-    if str(delivery.get("Status", delivery.get("status", ""))).lower() == "false" or not isinstance(raw, (list, dict)):
-        raise PrimError("invalid")
-    for d in seq(raw):
-        d = obj(d)
-        if str(d.get("Status", d.get("status", ""))).lower() == "false" or d.get("ErrorCondition"):
-            raise PrimError("not_covered")
+    if error := delivery_error(delivery):
+        raise PrimError(error)
+    if not isinstance(raw, (list, dict)) or not raw:
+        raise PrimError("no_data" if family == "GeneralMessageDelivery" else "invalid")
+    for item in seq(raw):
+        d = obj(item)
+        if error := delivery_error(d):
+            raise PrimError(error)
         yield d
 
 
@@ -125,7 +144,8 @@ def departures(data, now, line="", direction=""):
             if at is None or not now - 20 <= at <= now + 86400:
                 continue
             label = plain(j.get("PublishedLineName") or j.get("LineName"), 24) or line_id.strip(":").split(":")[-1]
-            row = {"at": at, "line": label, "destination": destination, "estimated": expected is not None, "line_ref": line_id.casefold()}
+            row = {"at": at, "line": label, "destination": destination, "estimated": expected is not None,
+                   "line_ref": line_id.casefold(), "destination_ref": val(j.get("DestinationRef"))}
             ref = val(obj(j.get("FramedVehicleJourneyRef")).get("DatedVehicleJourneyRef"))
             key = (line_id, ref) if ref else (line_id, at, destination)
             if key not in out or (row["estimated"] and not out[key]["estimated"]):
@@ -165,6 +185,7 @@ def line_stops(data, now, line, direction=""):
                         dest["name"] = name
                     row = rows[0]
                     row.pop("line_ref", None)
+                    row.pop("destination_ref", None)
                     key = (row["at"], row["destination"])
                     if key not in dest["departures"] or row["estimated"]:
                         dest["departures"][key] = row
@@ -177,7 +198,7 @@ def line_stops(data, now, line, direction=""):
 
 def line_status(traffic_status, traffic):
     if traffic_status != "ok":
-        return "unknown"
+        return traffic_status if traffic_status in ("not_covered", "no_data") else "unknown"
     if any(fold(m["channel"]) == "perturbation" for m in traffic):
         return "disrupted"
     if any(fold(m["channel"]) != "commercial" for m in traffic):
@@ -188,7 +209,13 @@ def line_status(traffic_status, traffic):
 def messages(data, now):
     result = {}
     for d in deliveries(data, "GeneralMessageDelivery"):
-        for item in seq(d.get("InfoMessage", d.get("infoMessage")))[:100]:
+        infos = d.get("InfoMessage", d.get("infoMessage"))
+        cancelled = d.get("InfoMessageCancellation", d.get("infoMessageCancellation"))
+        if not isinstance(infos, (list, dict)) and not cancelled:
+            raise PrimError("no_data")
+        if not infos and not cancelled and str(d.get("Status", d.get("status", ""))).lower() != "true":
+            raise PrimError("no_data")
+        for item in seq(infos)[:100]:
             item = obj(item)
             end = timestamp(item.get("ValidUntilTime", item.get("validUntilTime")))
             if end is not None and end < now:
@@ -257,22 +284,29 @@ async def request(http, key, product, params):
 SETTINGS = [field("key", "idfm.key", kind="secret", help="idfm.key_help"),
             field("alerts", "idfm.alerts", kind="bool", default=False),
             field("background", "idfm.background", kind="bool", default=False, help="idfm.background_help")]
-STOP_SEARCH = field("stop_query", "idfm.stop_search", default="", help="idfm.stop_search_help")
-STOP_ONE = field("stop", "idfm.pick_stop", kind="remote", default="", url="/p/idfm/stops?q={stop_query}&keep={stop}")
-STOP_MANY = field("stops", "idfm.pick_stops", kind="remote", multi=True, default=[],
-                  url="/p/idfm/stops?q={stop_query}")
-LINES = field("lines", "idfm.pick_lines", kind="remote", multi=True, default=[], url="/p/idfm/lines",
-              help="idfm.quota_hint")
-DIRECTION = field("destination", "idfm.pick_direction", default="", advanced=True, help="idfm.direction_help")
+ROUTE = field("route", "idfm.pick_line", kind="remote", url="/p/idfm/lines?guided=1",
+              help="idfm.route_help")
+TOWARDS = field("towards", "idfm.direction", kind="remote", url="/p/idfm/directions?route={route}")
+STOP_ONE = field("stop", "idfm.pick_stop", kind="remote",
+                 url="/p/idfm/stops?route={route}&towards={towards}&town={town}&keep={stop}")
+STOP_MANY = field("stops", "idfm.pick_stops", kind="remote", multi=True,
+                  url="/p/idfm/stops?route={route}&towards={towards}&town={town}")
+TOWN = field("town", "idfm.town", kind="remote", url="/p/idfm/towns", advanced=True, help="idfm.town_help")
+LINES = field("lines", "idfm.pick_lines", kind="remote", multi=True, url="/p/idfm/lines", help="idfm.quota_hint")
+STOP_FILTER = field("lines", "idfm.pick_lines", kind="remote", multi=True, url="/p/idfm/lines",
+                    advanced=True, help="idfm.stop_filter_help")
+DIRECTION = field("destination", "idfm.pick_direction", advanced=True, help="idfm.direction_help")
 FIELDS = {
-    "departures": [STOP_SEARCH, STOP_ONE, LINES, DIRECTION],
-    "next": [STOP_SEARCH, STOP_ONE, LINES, DIRECTION],
-    "stops": [STOP_SEARCH, STOP_MANY, LINES, DIRECTION],
+    "departures": [ROUTE, TOWARDS, STOP_ONE, TOWN, STOP_FILTER],
+    "next": [ROUTE, TOWARDS, STOP_ONE, TOWN, STOP_FILTER],
+    "stops": [ROUTE, TOWARDS, STOP_MANY, TOWN, STOP_FILTER],
     "status": [LINES], "traffic": [LINES], "line": [LINES, DIRECTION],
 }
+CONFIG_KEYS = ("stop_query", "stop", "stops", "lines", "route", "towards", "town")
+
 MODE = {
-    "metro": ("Métro", "train"), "rer": ("RER", "train"), "train": ("Train", "train"),
-    "tram": ("Tram", "train"), "bus": ("Bus", "bus"), "cableway": ("Câble", "map-pin"),
+    "metro": ("Métro", "map-pin"), "rer": ("RER", "map-pin"), "train": ("Train", "map-pin"),
+    "tram": ("Tram", "map-pin"), "bus": ("Bus", "map-pin"), "cableway": ("Câble", "map-pin"),
     "funicular": ("Funiculaire", "map-pin"),
 }
 STOP_MODES = {"Metro": "Métro", "RapidTransit": "RER", "LocalTrain": "Transilien",
@@ -286,6 +320,37 @@ def selected(value, pattern):
         and pattern.fullmatch(ref)))
 
 
+def route_code(value):
+    match = LINE_ID.fullmatch(value) if isinstance(value, str) else None
+    return match[1].upper() if match else None
+
+
+def to_siri(compact):
+    return f"STIF:Stop{'Area:SP' if compact[0] == 'A' else 'Point:Q'}:{compact[1:]}:"
+
+
+def direction_rule(code, towards, keys):
+    if not isinstance(towards, str):
+        return None
+    selected_code, sep, head = towards.partition("|")
+    if not sep or selected_code != code or head not in keys:
+        return None
+    stops, terminals = keys[head]
+    refs = tuple(sorted(c[1:] for c in terminals))
+    return head, stops, refs
+
+
+def direction_matches(head, terminal_ids, row):
+    raw_ref = val(row.get("destination_ref")).strip(":")
+    ref = raw_ref.rsplit(":", 1)[-1]
+    if raw_ref.upper().startswith(("STIF:", "IDFM:")) and ref in terminal_ids:
+        return True
+    destination = row.get("destination") or ""
+    names = re.compile(r"(?:gare|de|du|des|rer|metro|métro|tramway)", re.IGNORECASE)
+    left, right = fold(names.sub(" ", head)), fold(names.sub(" ", destination))
+    return bool(left and right) and (left in right or (len(right) >= 5 and right in left))
+
+
 def automation_view(slot):
     fields = ("name", "status", "traffic_status", "line_status", "service_status", "disrupted",
               "departure_state", "due", "soon", "minutes", "seconds_remaining", "estimated",
@@ -293,7 +358,7 @@ def automation_view(slot):
     return {f: slot.get(f) for f in fields}
 
 
-def widget_specs(deck, stops):
+def widget_specs(deck, stops, directions):
     specs, widgets = {}, {}
     for page in deck.get("pages", []):
         for widget in page.get("widgets", []):
@@ -301,7 +366,7 @@ def widget_specs(deck, stops):
             wid = widget.get("id")
             if variant not in FIELDS or not wid or widget.get("type") == variant:
                 continue
-            legacy = widget.get("slot") is not None and not any(k in widget for k in ("stop_query", "stop", "stops", "lines"))
+            legacy = widget.get("slot") is not None and not any(k in widget for k in CONFIG_KEYS)
             if legacy:
                 continue
             lines = selected(widget.get("lines"), LINE)
@@ -309,6 +374,22 @@ def widget_specs(deck, stops):
             direction = str(widget.get("destination") or "")[:90]
             targets = []
             if variant in ("next", "departures", "stops"):
+                code = route_code(widget.get("route"))
+                if code in LINE_CATALOG:
+                    lines = (f"STIF:Line::{code}:",)
+                    choices = directions().get(code, {})
+                    rule = direction_rule(code, widget.get("towards"), choices)
+                    if rule:
+                        head, route_stops, terminals = rule
+                        direction = (head, terminals)
+                    else:
+                        route_stops = {ref for refs, _ in choices.values() for ref in refs}
+                        direction = ""
+                    allowed = {to_siri(ref) for ref in route_stops}
+                    if widget.get("towards") and not rule:
+                        stop_ids = ()
+                    if allowed:
+                        stop_ids = tuple(ref for ref in stop_ids if ref in allowed)
                 for stop in (stop_ids if variant == "stops" else stop_ids[:1]):
                     targets.append((stop, tuple(sorted(lines)), direction, False, False))
             else:
@@ -394,7 +475,8 @@ class IDFM(Plugin):
                 for ref, (name, town, modes) in self.stop_index.items()]
 
     def routes(self):
-        return [("GET", "lines", self.lines), ("GET", "stops", self.stops)]
+        return [("GET", "lines", self.lines), ("GET", "directions", self.directions),
+                ("GET", "stops", self.stops), ("GET", "towns", self.towns)]
 
     @cached_property
     def line_options(self):
@@ -417,28 +499,99 @@ class IDFM(Plugin):
                             "icon": icon, "hint": route or network})
         return options
 
+    @cached_property
+    def direction_index(self):
+        index = {}
+        for file in sorted(Path(__file__).with_name("direction-catalog").glob("*.json.gz")):
+            index.update(json.loads(zlib.decompress(file.read_bytes(), 31)))
+        return index
+
+    @cached_property
+    def town_index(self):
+        index = defaultdict(list)
+        for ref, (_name, town, _modes) in self.stop_index.items():
+            if town:
+                index[town].append(ref)
+        return index
+
+    @cached_property
+    def guided_routes(self):
+        options = []
+        for option in self.line_options:
+            code = route_code(option["value"])
+            directions = self.direction_index.get(code)
+            if not directions:
+                continue
+            label, mode, *_ = LINE_CATALOG[code]
+            term = " · ".join(sorted(directions, key=lambda x: -len(directions[x][0]))[:2])
+            name = option["label"]
+            if mode == "metro":
+                name = f"M{label.lower().replace('b', ' bis')}"
+            options.append({**option, "label": name, "full": option["label"], "hint": term})
+        return options
+
     async def lines(self, req):
+        if req and req.query.get("guided") == "1":
+            return web.json_response([{"value": "", "label": self.t("idfm.no_selected_line")}, *self.guided_routes])
         return web.json_response(self.line_options)
 
-    async def stops(self, req):
-        query = fold(req.query.get("q", "")[:80])
-        keep = req.query.get("keep", "")
-        items = []
-        if len(query) >= 2:
-            for combined, normalized, ref, name, town, modes in self.stop_search_index:
-                if query not in combined or ref == keep:
-                    continue
-                rank = 0 if normalized == query else 1 if normalized.startswith(query) else 2
-                label = f"{name} · {town}" if town else name
-                kind = ", ".join(sorted({STOP_MODES.get(m, m) for m in modes if m}))
-                items.append((rank, normalized, label, ref, kind))
-        if keep in self.stop_index:
-            name, town, modes = self.stop_index[keep]
-            items.append((-1, "", f"{name} · {town}" if town else name, keep,
-                          ", ".join(sorted({STOP_MODES.get(m, m) for m in modes if m}))))
+    async def directions(self, req):
+        code = route_code(req.query.get("route"))
+        choices = self.direction_index.get(code, {}) if code else {}
+        if not choices:
+            return web.json_response([])
         return web.json_response([
-            {"value": ref, "label": label, "hint": kind, "icon": "map-pin"}
-            for _, _, label, ref, kind in sorted(items)[:100]])
+            {"value": f"{code}|{head}", "label": head, "icon": "external"}
+            for head in sorted(choices, key=lambda x: (-len(choices[x][0]), fold(x)))] +
+            [{"value": "", "label": self.t("idfm.all_directions")}])
+
+    async def towns(self, _req):
+        return web.json_response([{"value": town, "label": town, "icon": "map-pin"}
+                                  for town in sorted(self.town_index, key=fold)])
+
+    async def stops(self, req):
+        code = route_code(req.query.get("route"))
+        choices = self.direction_index.get(code, {}) if code else {}
+        rule = direction_rule(code, req.query.get("towards"), choices)
+        town = req.query.get("town", "")
+        keep = req.query.get("keep", "")
+        query = fold(req.query.get("q", "")[:80])
+        if not choices and not town and len(query) < 2 and not keep:
+            return web.json_response([])
+        hints = defaultdict(list)
+        if choices:
+            for head, (refs, _ends) in choices.items():
+                if not rule or rule[0] == head:
+                    for ref in refs:
+                        hints[to_siri(ref)].append(head)
+            candidates = hints
+        elif town:
+            candidates = self.town_index.get(town, [])
+        elif len(query) >= 2:
+            candidates = (ref for combined, _normal, ref, *_ in self.stop_search_index if query in combined)
+        else:
+            candidates = [keep]
+        if keep and not choices and not town and len(query) >= 2:
+            candidates = dict.fromkeys([keep, *candidates])
+        results = []
+        for ref in candidates:
+            entry = self.stop_index.get(ref)
+            if not entry:
+                continue
+            name, town_name, modes = entry
+            label = f"{name} · {town_name}" if town_name else name
+            kind = ", ".join(sorted({STOP_MODES.get(m, m) for m in modes if m}))
+            hint = " / ".join(hints[ref][:3]) if ref in hints else kind
+            normal = fold(name)
+            rank = -1 if ref == keep else 0 if normal == query else 1 if normal.startswith(query) else 2
+            results.append((rank, normal, ref, label, hint))
+        options = [{"value": ref, "label": label, "hint": hint, "icon": "map-pin"}
+                   for _, _, ref, label, hint in sorted(results)]
+        if query:
+            return web.json_response(options[:100])
+        if "keep" in req.query and options:
+            options.insert(0, {"value": "", "label": self.t("idfm.no_selected_stop")})
+        return web.json_response(options)
 
     async def _fetch(self, key, product, params, parser, now, allow_fetch=True):
         cache_key = (product, tuple(sorted(params.items())))
@@ -475,10 +628,10 @@ class IDFM(Plugin):
                 "estimated": None, "next_departure_at": None, "next_destination": None}
         line = lines[0] if lines else ""
         slot.update(line_ref=line, identity=line_identity(line), line_updated=None, line_status="line_disabled", line_board=[],
-                    service_status="unknown", direction=direction[:90])
+                    service_status="unknown", direction=direction[0] if isinstance(direction, tuple) else direction[:90])
         if not stop and not line:
             return slot
-        if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or len(direction) > 90:
+        if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or (isinstance(direction, str) and len(direction) > 90):
             slot.update(status="bad_ref", traffic_status="bad_ref", line_status="bad_ref")
             return slot
         if not key:
@@ -499,9 +652,10 @@ class IDFM(Plugin):
                     slot["departure_state"] = "empty"
                 filter_refs = {x.rstrip(":").casefold() for x in lines}
                 filtered = [row for row in raw if (not lines or row["line_ref"].rstrip(":") in filter_refs)
-                            and (not direction or fold(direction) in fold(row["destination"]))
+                            and (not direction or (direction_matches(*direction, row) if isinstance(direction, tuple)
+                                                   else fold(direction) in fold(row["destination"])))
                             and row["at"] >= now - 20]
-                slot["departures"] = [{**{k: v for k, v in row.items() if k != "line_ref"},
+                slot["departures"] = [{**{k: v for k, v in row.items() if k not in ("line_ref", "destination_ref")},
                                        "identity": line_identity(row["line_ref"] or line)}
                                       for row in filtered[:6]]
                 if filtered and healthy:
@@ -516,6 +670,7 @@ class IDFM(Plugin):
             record, error = await self._fetch(key, "general-message", {"LineRef": line},
                 lambda data: messages(data, now), now, allow_fetch=False)
             slot["traffic_status"] = error or "ok"
+            slot["service_status"] = line_status(slot["traffic_status"], [])
             if record:
                 slot["traffic_updated"], raw = record
                 slot["traffic"] = [m for m in raw if m["until"] is None or m["until"] >= now]
@@ -560,7 +715,7 @@ class IDFM(Plugin):
             paused = cfg.get("background") is not True and not getattr(self.host, "clients", True)
             now = int(time.time())
             deck = getattr(self.host, "deck", {})
-            targets, widgets = widget_specs(deck, lambda: self.stop_index) if deck else ({}, {})
+            targets, widgets = widget_specs(deck, lambda: self.stop_index, lambda: self.direction_index) if deck else ({}, {})
             legacy = {}
             for i in range(1, 4):
                 stop, line, direction, name = (str(cfg.get(f"{k}{i}") or "").strip()
@@ -569,7 +724,7 @@ class IDFM(Plugin):
 
             requests = {}
             for name, stop, lines, direction, whole, traffic in (*legacy.values(), *targets.values()):
-                if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or len(direction) > 90:
+                if (stop and not STOP.fullmatch(stop)) or any(not LINE.fullmatch(ref) for ref in lines) or (isinstance(direction, str) and len(direction) > 90):
                     continue
                 if stop:
                     requests[("stop-monitoring", "MonitoringRef", stop)] = lambda data: departures(data, now)

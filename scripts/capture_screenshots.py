@@ -29,9 +29,17 @@ async def fake(http, key, product, params):
     now = time.time()
     line = params.get("LineRef", {"STIF:StopArea:SP:90001:":"STIF:Line::C01742:", "STIF:StopArea:SP:90002:":"STIF:Line::C01743:"}.get(params.get("MonitoringRef"),"STIF:Line::C01371:"))
     stop = params.get("MonitoringRef", "")
+    if stop in {"STIF:StopPoint:Q:420561:", "STIF:StopPoint:Q:420562:"}:
+        line = "STIF:Line::C01199:"
     if product == "general-message":
         items = []
-        if line != "STIF:Line::C01742:":
+        if line.endswith("389:"):
+            return {"Siri":{"ServiceDelivery":{"GeneralMessageDelivery":[{
+                "Status":False,"ErrorCondition":{"InvalidDataReferencesError":{"Description":"Fixture: unsupported route"}}}]}}}
+        if line.endswith("666:"):
+            return {"Siri":{"ServiceDelivery":{"GeneralMessageDelivery":[{
+                "Status":False,"ErrorCondition":{"NoInfoForTopicError":{"Description":"Fixture: no information"}}}]}}}
+        if line not in {"STIF:Line::C01742:","STIF:Line::C01108:","STIF:Line::C01385:"}:
             items = [{"InfoMessageIdentifier":{"value":line},
                       "InfoChannelRef":{"value":"Perturbation" if line.endswith("371:") else "Information"},
                       "ValidUntilTime":stamp(now+3600),
@@ -47,7 +55,10 @@ async def fake(http, key, product, params):
         kind, payload = "EstimatedTimetableDelivery", {"EstimatedJourneyVersionFrame":[{"EstimatedVehicleJourney":[journey]}]}
     else:
         offset = 0 if stop.endswith("42587:") else 125 if stop.endswith("90001:") else 280
-        rows = [(line, {"C01742": "Cergy-le-Haut", "C01743": "Robinson"}.get(line.split(":")[-2], "La Défense"))] * 3
+        destination = {"C01742": "Cergy-le-Haut", "C01743": "Robinson"}.get(line.split(":")[-2], "La Défense")
+        if stop.endswith("420562:"):
+            destination = "Gare de Gennevilliers - RER"
+        rows = [(line, destination)] * 3
         items = [{"MonitoredVehicleJourney":{"LineRef":{"value":route}, "DestinationName":[{"value":destination}],
                   "MonitoredCall":{("ExpectedDepartureTime" if i < 2 else "AimedDepartureTime"):stamp(now+delay+offset)}}}
                   for i,(delay,(route,destination)) in enumerate(zip((25,130,575), rows))]
@@ -81,6 +92,7 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
         shutil.copyfile(EXT / name, folder / name)
     shutil.copytree(EXT / "locales", folder / "locales")
     shutil.copytree(EXT / "stop-catalog", folder / "stop-catalog")
+    shutil.copytree(EXT / "direction-catalog", folder / "direction-catalog")
     (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:",
         "stop1":"STIF:StopArea:SP:42587:","name1":"Châtelet",
         "name2":"Châtelet–Les Halles","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01742:",
@@ -98,13 +110,20 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 tile("stops",0,9,12,5), tile("traffic",0,14,12,4), tile("line",0,18,12,6)]
     signals = [tile("status",0,0,5,4,"1"),tile("status",5,0,5,4,"2"),tile("status",10,0,5,4,"3"),
                tile("next",15,0,5,4,"1")]
+    overview = dict(id="overview", name="Network overview", icon="map-pin", cols=10, rows=6, widgets=[
+        dict(id="overview-status",type="idfm.status",x=0,y=0,w=10,h=12,lines=[
+            {"value":f"STIF:Line::{ref}:"} for ref in
+            ("C01371","C01742","C01736","C01389","C01108","C02666","C01385")]),
+        dict(id="overview-traffic",type="idfm.traffic",x=10,y=0,w=10,h=6,lines=[
+            {"value":f"STIF:Line::{ref}:"} for ref in ("C01371","C01742","C01389")]),
+        dict(id="overview-line",type="idfm.line",x=10,y=6,w=10,h=6,lines=[{"value":"STIF:Line::C01371:"}])])
     (root / "deck.json").write_text(json.dumps({"pages":[
         dict(id="demo",name="Commute",icon="clock",cols=10,rows=6,widgets=widgets),
         dict(id="signals",name="Service signals",icon="alert",cols=10,rows=6,widgets=signals),
         dict(id="portrait",name="Mobile commute",icon="clock",cols=6,rows=12,widgets=portrait),
         dict(id="picker",name="Line picker",icon="clock",cols=10,rows=6,widgets=[
             dict(id="picker-status",type="idfm.status",x=0,y=0,w=8,h=6),
-            dict(id="picker-stop",type="idfm.next",x=8,y=0,w=8,h=6)])],
+            dict(id="picker-stop",type="idfm.next",x=8,y=0,w=8,h=6)]), overview],
         "theme":{"accent":"#913744"},"idle":{"seconds":0,"level":1}}))
     with open(root/"output.log","w+") as log:
         proc=subprocess.Popen([sys.executable,"-c",code],cwd=CORE,stdout=log,stderr=log,
@@ -219,19 +238,57 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 expect(p.locator(".ed-tile .dh-idfm-group")).to_have_count(2, timeout=10000)
                 p.screenshot(path=str(OUT/"widget-settings-test.jpg"), quality=86, animations="disabled")
                 p.locator(".ed-tile").nth(1).click()
-                inspector.get_by_role("textbox", name="Search for a stop", exact=True).fill("Chatelet")
-                stop_field = inspector.locator(".field").filter(has=p.get_by_text("Stop", exact=True))
-                expect(stop_field.get_by_role("button", name="Stop", exact=True)).to_contain_text("Choose", timeout=5000)
-                stop_field.get_by_role("button", name="Stop", exact=True).click(timeout=5000)
-                p.get_by_role("option", name="Châtelet · Paris", exact=False).first.click()
-                expect(stop_field.get_by_role("button", name="Stop", exact=True)).to_contain_text("Châtelet · Paris", timeout=5000)
+                def pick(field, query, label=None):
+                    inspector.get_by_role("button", name=field, exact=True).click(timeout=5000)
+                    p.get_by_role("textbox", name="Search the list", exact=True).fill(query)
+                    result = p.get_by_role("option").filter(has=p.locator(".select-text").and_(
+                        p.get_by_text(label or query, exact=True)))
+                    result.first.click(timeout=6500)
+
+                pick("Line", "M1")
+                pick("Towards", "La Défense")
+                pick("Stop", "Châtelet", "Châtelet · Paris")
+                expect(inspector.get_by_role("button", name="Stop", exact=True)).to_contain_text("Châtelet · Paris")
+                expect(inspector.get_by_role("button", name="Towards", exact=True)).to_contain_text("La Défense")
+                expect(p.locator(".save.saved")).to_be_attached()
+                expect(p.locator(".ed-tile .dh-idfm--next .dh-idfm-time")).to_be_visible(timeout=14000)
+                p.screenshot(path=str(OUT/"choose-direction-test.jpg"), quality=86, animations="disabled")
                 expect(p.locator(".save.saved")).to_be_attached()
                 p.goto(base + "/?pages=picker")
                 expect(p.locator(".dh-idfm-group")).to_have_count(2, timeout=10000)
                 expect(p.locator(".dh-idfm-group").get_by_text("Disruption reported")).to_be_visible(timeout=14000)
                 expect(p.locator(".dh-idfm-group").get_by_text("No disruptions reported")).to_be_visible()
                 expect(p.locator(".dh-idfm--next .dh-idfm-time")).to_be_visible()
-                print("PASS: live editor picked and saved lines and an accent-insensitive stop search", flush=True)
+                print("PASS: editor saves a line, direction and stop through native searchable pickers", flush=True)
+                p.set_viewport_size({"width":1024,"height":600})
+                p.goto(base + "/?pages=overview")
+                board = p.locator(".dh-idfm--status .dh-idfm-group")
+                expect(board).to_have_count(7, timeout=10000)
+                for mode in ("metro","rer","train","tram","bus","cableway","funicular"):
+                    expect(board.locator("[data-mode=" + mode + "] svg")).to_be_visible()
+                expect(board.get_by_text("No disruptions reported").first).to_be_visible(timeout=30000)
+                expect(board.get_by_text("Route not covered", exact=True)).to_be_visible(timeout=30000)
+                expect(board.get_by_text("No traffic data", exact=True)).to_be_visible(timeout=30000)
+                expect(board.get_by_text("Disruption reported")).to_be_visible(timeout=30000)
+                p.screenshot(path=str(OUT/"transport-modes-test.jpg"), quality=86, animations="disabled")
+                print("PASS: traffic outcomes and all seven transport modes rendered", flush=True)
+                p.set_viewport_size({"width":1280,"height":800})
+                p.goto(base + "/edit")
+                p.get_by_role("button", name="Line picker", exact=True).click()
+                p.locator(".ed-tile").nth(1).click()
+                pick("Line", "178", "Bus 178")
+                pick("Towards", "La Défense")
+                inspector.get_by_role("button", name="Stop", exact=True).click(timeout=5000)
+                p.get_by_role("textbox", name="Search the list", exact=True).fill("Deslandes")
+                target = p.get_by_role("option").filter(has_text="Deslandes - Caboeufs")
+                expect(target).to_have_count(1, timeout=8000)
+                expect(target).to_contain_text("La Défense")
+                target.click()
+                expect(p.locator(".save.saved")).to_be_attached()
+                p.goto(base + "/?pages=picker")
+                expect(p.locator(".dh-idfm--next").get_by_role("img", name="Bus 178")).to_be_visible(timeout=14000)
+                expect(p.locator(".dh-idfm--next").get_by_text("La Défense", exact=True)).to_be_visible()
+                print("PASS: bus 178 offers one Deslandes–Caboeufs platform towards La Défense", flush=True)
                 assert not errors, errors
                 if "--picker-only" not in sys.argv:
                     print("PASS: six widgets, three countdown tones, service states and both themes at 13 viewport sizes")
