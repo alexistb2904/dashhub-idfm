@@ -562,13 +562,9 @@ class IDFM(Plugin):
             deck = getattr(self.host, "deck", {})
             targets, widgets = widget_specs(deck, lambda: self.stop_index) if deck else ({}, {})
             legacy = {}
-            old_widgets = any(w.get("slot") is not None and str(w.get("type", "")).startswith("idfm.")
-                              for page in deck.get("pages", []) for w in page.get("widgets", []))
             for i in range(1, 4):
                 stop, line, direction, name = (str(cfg.get(f"{k}{i}") or "").strip()
                                                 for k in ("stop", "line", "direction", "name"))
-                if i == 1 and old_widgets and f"stop{i}" not in cfg:
-                    stop, name = "STIF:StopArea:SP:42587:", "Châtelet"
                 legacy[str(i)] = (name, stop, (line,) if line else (), direction, bool(cfg.get(f"whole{i}")), True)
 
             requests = {}

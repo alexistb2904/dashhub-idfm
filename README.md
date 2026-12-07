@@ -34,7 +34,7 @@ See your next Métro, RER, train, tram or bus on a Nest Hub, phone or any DashHu
 3. Add a transit widget in the editor, click it, and open **Content** in its settings. For status, alerts, or the whole-line board, choose **Lines → Add**, type a name or number (for example **14**, **RER A**, or **T3a**), and pick a result. Repeat to add more lines; click an existing chip to remove it.
 4. For departures, type a station or town into **Search for a stop**, then pick a result in **Stop** or **Stops**. You can show all lines at the stop or pick specific ones. **Advanced options** lets you filter by terminal. Search is local and does not use PRIM quota.
 
-The extension settings only hold the PRIM key, optional disruption notifications, and the optional background refresh switch. Existing widgets and automation paths from version 1.0 remain readable; making a selection in an old widget switches it to the new settings.
+New widgets start empty and do not request transit data until you choose a stop or line. The extension settings only hold the PRIM key, optional disruption notifications, and the optional background refresh switch. Existing widgets and automation paths from version 1.0 remain readable; making a selection in an old widget switches it to the new settings.
 
 ## Line badges
 

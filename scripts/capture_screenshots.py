@@ -82,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
     shutil.copytree(EXT / "locales", folder / "locales")
     shutil.copytree(EXT / "stop-catalog", folder / "stop-catalog")
     (root / "plugins/idfm.json").write_text(json.dumps({"key":"fixture-only","whole1":True,"line1":"STIF:Line::C01371:",
+        "stop1":"STIF:StopArea:SP:42587:","name1":"Châtelet",
         "name2":"Châtelet–Les Halles","stop2":"STIF:StopArea:SP:90001:","line2":"STIF:Line::C01742:",
         "name3":"Saint-Michel–Notre-Dame","stop3":"STIF:StopArea:SP:90002:","line3":"STIF:Line::C01743:"}))
     with socket.socket() as sock:

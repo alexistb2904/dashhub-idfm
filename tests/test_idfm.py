@@ -14,7 +14,8 @@ except ModuleNotFoundError:
     api = types.ModuleType("dashhub.api")
     api.Plugin = object
     api.action = lambda *a, **k: lambda f: f
-    api.field = api.preset = lambda *a, **k: (a, k)
+    api.field = lambda *a, **k: (a, k)
+    api.preset = lambda label, icon, kind, **props: {"widget": {"type": kind, **props}}
     pkg.api = api
     sys.modules["dashhub"] = pkg
     sys.modules["dashhub.api"] = api
@@ -195,6 +196,23 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(out["widgets"]["lines"]["items"]), 12)
         self.assertEqual(len(ext.http.calls), 12)
         self.assertTrue(all(x["traffic_available"] for x in out["widgets"]["lines"]["items"]))
+
+    async def test_fresh_widgets_and_blank_legacy_slots_do_not_fetch(self):
+        ext = await self.make(Http(), {"key": KEY, "background": True})
+        ext.host.clients = set()
+        ext.host.deck = {"pages": [{"widgets": [
+            {"id": kind, "type": "idfm." + kind, "stop": "", "stops": [], "lines": []}
+            for kind in p.FIELDS
+        ] + [{"id": "legacy", "type": "idfm.next", "slot": "1"}]}]}
+        state = await ext.poll()
+        self.assertEqual(len(state["widgets"]), len(p.FIELDS))
+        self.assertTrue(all(not w["targets"] for w in state["widgets"].values()))
+        self.assertEqual(state["targets"], {})
+        self.assertEqual(state["slots"]["1"]["status"], "unconfigured")
+        self.assertEqual(state["slots"]["1"]["name"], "")
+        self.assertEqual(ext.http.calls, [])
+        self.assertTrue(all(not {"stop", "stops", "lines", "slot"} & preset["widget"].keys()
+                            for preset in ext.presets))
 
     async def test_no_key_or_bad_stop_never_fetches(self):
         http=Http()
