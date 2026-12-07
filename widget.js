@@ -19,6 +19,9 @@ const fresh = (at, stamp) => typeof at === "number" && stamp - at <= 720;
 const upcoming = (rows, stamp) => (rows || []).filter((row) => row.at >= stamp - 20);
 const countdown = (row, stamp) => row.at - stamp <= 30
   ? t("idfm.now") : t("idfm.minutes", { n: Math.ceil((row.at - stamp) / 60) });
+const urgency = (row, stamp, cached) => cached ? "cached" :
+  row.at - stamp <= 30 ? "due" : row.at - stamp <= 180 ? "soon" : "later";
+const channelKey = (channel) => (channel || "").toLowerCase().replace(/[^a-z]/g, "");
 const timeLabel = (at) => new Date(at * 1000).toLocaleTimeString(undefined, {
   hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris"
 });
@@ -82,14 +85,19 @@ function Heading({ title, name, identity }) {
   </header>`;
 }
 
-function Departures({ rows, stamp }) {
+function Countdown({ row, stamp, cached = false }) {
+  if (!row) return null;
+  return html`<b class="dh-idfm-time" data-urgency=${urgency(row, stamp, cached)}>${countdown(row, stamp)}</b>`;
+}
+
+function Departures({ rows, stamp, stale }) {
   return html`<ul class="dh-idfm-rows" tabindex="0" aria-label=${t("idfm.departures")}>
     ${rows.map((r) => html`<li key=${r.at + r.line + r.destination}>
       <${LineBadge} identity=${r.identity} fallback=${r.line || t("idfm.route")} />
       <span class="dh-idfm-dest" title=${r.destination}>${r.destination || t("idfm.unknown_destination")}
         ${!r.estimated && html`<small>${t("idfm.scheduled")}</small>`}
       </span>
-      <b class="dh-idfm-time">${countdown(r, stamp)}</b>
+      <${Countdown} row=${r} stamp=${stamp} cached=${stale} />
     </li>`)}
   </ul>`;
 }
@@ -111,8 +119,8 @@ function Board({ w, variant = "departures" }) {
   const lineRows = current ? (s?.line_board || []).map((r) => ({...r, next: upcoming(r.departures, stamp)[0]})).filter((r) => r.next) : [];
   const label = slotName(s, id);
   const stateType = current && status === "ok"
-    ? trafficRows.some((m) => /perturbation/i.test(m.channel)) ? "disrupted"
-      : trafficRows.some((m) => m.channel.toLowerCase() !== "commercial") ? "notices" : "clear"
+    ? trafficRows.some((m) => channelKey(m.channel) === "perturbation") ? "disrupted"
+      : trafficRows.some((m) => channelKey(m.channel) !== "commercial") ? "notices" : "clear"
     : "unknown";
   const [glyph, statusLabel] = service[stateType];
   const favourites = Object.entries(slots).filter(([,slot]) => slot.status !== "unconfigured");
@@ -128,7 +136,7 @@ function Board({ w, variant = "departures" }) {
   } else if (variant === "next") {
     const next = passages[0];
     content = next
-      ? html`<div class="dh-idfm-next"><b class="dh-idfm-time">${countdown(next, stamp)}</b>
+      ? html`<div class="dh-idfm-next"><${Countdown} row=${next} stamp=${stamp} cached=${stale} />
           <div class="dh-idfm-line-name"><${LineBadge} identity=${next.identity} fallback=${next.line} />
             <span title=${next.destination}>${next.destination || t("idfm.unknown_destination")}</span></div>
           ${!next.estimated && html`<small>${t("idfm.scheduled")}</small>`}
@@ -143,7 +151,7 @@ function Board({ w, variant = "departures" }) {
           <small class="dh-idfm-line-name"><${LineBadge} identity=${row?.identity || slot.identity} fallback=${row?.line} /><span>
           ${row ? (row.destination || t("idfm.unknown_destination"))
             + (!row.estimated ? " · " + t("idfm.scheduled") : "") : t("idfm." + (slot.updated && !fresh(slot.updated, stamp) ? "stale" : slot.status === "ok" ? "empty" : slot.status))}</span></small>
-          </span><b class="dh-idfm-time">${row ? countdown(row, stamp) : ""}</b></li>`;
+          </span><${Countdown} row=${row} stamp=${stamp} cached=${slot.status !== "ok"} /></li>`;
       })}
     </ul>` : html`<${Empty} />`;
   } else if (line) {
@@ -151,14 +159,19 @@ function Board({ w, variant = "departures" }) {
       ${lineRows.map(({id: stop, name, next}) => html`<li key=${stop}><span class="dh-idfm-dest">
         <strong title=${name || stop}>${name || stop}</strong>
         <small>${next.destination || t("idfm.unknown_destination")}${!next.estimated ? " · " + t("idfm.scheduled") : ""}</small>
-      </span><b class="dh-idfm-time">${countdown(next, stamp)}</b></li>`)}
+      </span><${Countdown} row=${next} stamp=${stamp} cached=${stale} /></li>`)}
     </ul>` : html`<${Empty} status=${fallback} />`;
   } else if (traffic) {
     content = trafficRows.length ? html`<ul class="dh-idfm-rows dh-idfm-traffic" tabindex="0" aria-label=${t("idfm.traffic")}>
-      ${trafficRows.map((r) => html`<li key=${r.id}><${Icon} name=${/perturbation/i.test(r.channel) ? "alert" : "bell"} size=${17} /><span>${r.text}</span></li>`)}
+      ${trafficRows.map((r) => {
+        const disruption = channelKey(r.channel) === "perturbation";
+        return html`<li key=${r.id} data-status=${stale ? "unknown" : disruption ? "disrupted" : "notices"}>
+          <${Icon} name=${disruption ? "alert" : "bell"} size=${17} /><span>${r.text}</span>
+        </li>`;
+      })}
     </ul>` : html`<${Empty} status=${fallback} />`;
   } else {
-    content = passages.length ? html`<${Departures} rows=${passages} stamp=${stamp} />` : html`<${Empty} status=${fallback} />`;
+    content = passages.length ? html`<${Departures} rows=${passages} stamp=${stamp} stale=${stale} />` : html`<${Empty} status=${fallback} />`;
   }
   return html`<div class=${"dh-idfm dh-idfm--" + variant}>
     <${Heading} title=${t("idfm." + variant)} name=${variant === "stops" ? "" : label} identity=${traffic || line ? s?.identity : null} />

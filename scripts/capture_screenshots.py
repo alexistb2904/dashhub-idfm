@@ -50,14 +50,17 @@ async def fake(http, key, product, params):
         rows = [(line, {"C01742": "Cergy-le-Haut", "C01743": "Robinson"}.get(line.split(":")[-2], "La Défense"))] * 3
         items = [{"MonitoredVehicleJourney":{"LineRef":{"value":route}, "DestinationName":[{"value":destination}],
                   "MonitoredCall":{("ExpectedDepartureTime" if i < 2 else "AimedDepartureTime"):stamp(now+delay+offset)}}}
-                  for i,(delay,(route,destination)) in enumerate(zip((105,345,575), rows))]
+                  for i,(delay,(route,destination)) in enumerate(zip((25,130,575), rows))]
         kind, payload = "StopMonitoringDelivery", {"MonitoredStopVisit":items}
     return {"Siri":{"ServiceDelivery":{kind:[{"Status":True,**payload}]}}}
 
 def with_fixture(self):
     discover(self)
     plugin = self.plugins["idfm"]
-    sys.modules[plugin.__class__.__module__].request = fake
+    module = sys.modules[plugin.__class__.__module__]
+    module.request = fake
+    module.INTERVAL = 1
+    plugin.interval = 2
 
 import sys
 import psutil
@@ -89,11 +92,14 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
         return dict(id=f"{kind}-{slot}", type=f"idfm.{kind}", x=x,y=y,w=w,h=h,slot=slot)
     widgets = [tile("departures",0,0,8,6), tile("stops",8,0,7,6), tile("status",15,0,5,3),
                tile("next",15,3,5,3), tile("traffic",0,6,8,6), tile("line",8,6,12,6)]
+    portrait = [tile("next",0,0,6,5), tile("status",6,0,6,5), tile("departures",0,5,12,4),
+                tile("stops",0,9,12,5), tile("traffic",0,14,12,4), tile("line",0,18,12,6)]
     signals = [tile("status",0,0,5,4,"1"),tile("status",5,0,5,4,"2"),tile("status",10,0,5,4,"3"),
                tile("next",15,0,5,4,"1")]
     (root / "deck.json").write_text(json.dumps({"pages":[
         dict(id="demo",name="Commute",icon="clock",cols=10,rows=6,widgets=widgets),
-        dict(id="signals",name="Service signals",icon="alert",cols=10,rows=6,widgets=signals)],
+        dict(id="signals",name="Service signals",icon="alert",cols=10,rows=6,widgets=signals),
+        dict(id="portrait",name="Mobile commute",icon="clock",cols=6,rows=12,widgets=portrait)],
         "theme":{"accent":"#913744"},"idle":{"seconds":0,"level":1}}))
     with open(root/"output.log","w+") as log:
         proc=subprocess.Popen([sys.executable,"-c",code],cwd=CORE,stdout=log,stderr=log,
@@ -112,12 +118,44 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 p=browser.new_page(viewport={"width":1024,"height":600},locale="en-GB",device_scale_factor=1)
                 errors=[]
                 p.on("pageerror",lambda e: errors.append(str(e)))
+                sizes = [(320,568), (360,800), (390,844), (600,1024), (768,1024), (800,480), (960,540),
+                         (1024,600), (1280,720), (1366,768), (1920,1080), (2560,1440), (3840,2160)]
+
+                def resize_matrix(theme):
+                    last_layout = None
+                    for width, height in sizes:
+                        p.set_viewport_size({"width":width, "height":height})
+                        layout = "portrait" if width < height else "demo"
+                        if layout != last_layout:
+                            p.goto(base + "/?pages=" + layout)
+                            last_layout = layout
+                        expect(p.locator(".dh-idfm")).to_have_count(6, timeout=12000)
+                        expect(p.locator(".dh-idfm--next .dh-idfm-time")).to_be_visible(timeout=12000)
+                        assert p.locator(".dh-idfm").evaluate_all("""boards => boards.every(el => {
+                            const r = el.getBoundingClientRect();
+                            return r.left >= 0 && r.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
+                        })"""), (theme, width, height)
+                        assert p.locator(".dh-idfm--departures .dh-idfm-time").evaluate_all(
+                            "(times) => new Set(times.map(el => getComputedStyle(el).color)).size"
+                        ) == 3, (theme, width, height)
+                        assert p.locator(".dh-idfm--status, .dh-idfm--next").evaluate_all("""boards => boards.every(el => {
+                            const header = el.querySelector("header").getBoundingClientRect();
+                            const content = el.querySelector(".dh-idfm-status, .dh-idfm-next").getBoundingClientRect();
+                            const footer = el.querySelector("footer");
+                            return content.top >= header.bottom - 1 &&
+                                (!footer?.getClientRects().length || content.bottom <= footer.getBoundingClientRect().top + 1);
+                        })"""), ("vertical overlap", theme, width, height)
+                        if (width, height) == (390,844) and theme == "light":
+                            p.screenshot(path=str(OUT/"dashboard-portrait-test.jpg"), quality=86, animations="disabled")
+                        print(f"PASS {theme} {width}x{height}", flush=True)
+
                 p.goto(base+"/?pages=demo")
                 expect(p.locator(".dh-idfm--line").get_by_text("Concorde")).to_be_visible(timeout=22000)
                 expect(p.locator(".dh-idfm--departures li")).to_have_count(3)
                 expect(p.locator(".dh-idfm--departures [aria-label='Metro 1']")).to_have_count(3)
                 expect(p.locator(".dh-idfm--departures").get_by_text("Scheduled")).to_be_visible()
-                expect(p.locator(".dh-idfm--departures").get_by_text("2 min")).to_be_visible()
+                expect(p.locator(".dh-idfm--departures").get_by_text("Due", exact=True)).to_be_visible()
+                expect(p.locator(".dh-idfm--departures").get_by_text("3 min", exact=True)).to_be_visible()
                 expect(p.locator(".dh-idfm--traffic").get_by_text("Planned works",exact=False)).to_be_visible()
                 expect(p.locator(".dh-idfm--stops li")).to_have_count(3)
                 expect(p.locator(".dh-idfm--status [data-status=disrupted]")).to_be_visible()
@@ -125,6 +163,8 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 assert not p.locator(".dh-idfm").first.inner_text().count("Source")
                 p.screenshot(path=str(OUT/"dashboard-dark-test.jpg"), quality=86, animations="disabled")
                 dark = p.locator(".dh-idfm-status").evaluate("(el) => getComputedStyle(el).color")
+                resize_matrix("dark")
+                p.set_viewport_size({"width":1024,"height":600})
 
                 p.goto(base+"/edit")
                 expect(p.locator(".ed-grid")).to_be_visible(timeout=12000)
@@ -141,6 +181,7 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 assert dark != light
                 p.screenshot(path=str(OUT/"dashboard-light-test.jpg"), quality=86, animations="disabled")
 
+                resize_matrix("light")
                 p.set_viewport_size({"width":760,"height":430})
                 p.goto(base+"/?pages=signals")
                 expect(p.locator(".dh-idfm-status[data-status=notices]")).to_be_visible(timeout=14000)
@@ -156,7 +197,7 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                     expect(icon).to_be_visible()
                     expect(icon.locator(".dh-idfm-index")).to_have_css("background-color", expected)
                 assert not errors, errors
-                print("PASS: six real DashHub widgets, the light/dark switch, three distinct status glyphs and colours, compact layout")
+                print("PASS: six widgets, three countdown tones, service states and both themes at 13 viewport sizes")
         except Exception:
             log.seek(0)
             print(log.read()[-6000:], file=sys.stderr)

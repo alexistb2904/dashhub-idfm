@@ -223,6 +223,14 @@ def retry_after(header):
     return max(300, min(seconds, 86400))
 
 
+def departure_state(seconds):
+    if seconds <= 30:
+        return "due"
+    if seconds <= 180:
+        return "soon"
+    return "later"
+
+
 async def request(http, key, product, params):
     try:
         async with http.get(ROOT + "/" + product, params=params,
@@ -253,7 +261,8 @@ async def request(http, key, product, params):
 
 SLOTS = [(str(i), f"idfm.slot{i}") for i in range(1, 4)]
 SETTINGS = [field("key", "idfm.key", kind="secret", help="idfm.key_help"),
-            field("alerts", "idfm.alerts", kind="bool", default=False)]
+            field("alerts", "idfm.alerts", kind="bool", default=False),
+            field("background", "idfm.background", kind="bool", default=False, help="idfm.background_help")]
 for i in range(1, 4):
     SETTINGS += [
         field(f"name{i}", f"idfm.slot{i}", default="Châtelet" if i == 1 else "", help="idfm.name_help"),
@@ -271,7 +280,8 @@ class IDFM(Plugin):
     icon = "clock"
     opt_in = True
     private_storage = True
-    interval = 20  # State evaluation when connected; HTTP is separately gated.
+    interval = 20
+    always = True
     settings = SETTINGS
     credits = [("Île-de-France Mobilités · PRIM", "https://prim.iledefrance-mobilites.fr/")]
     kinds = (("departures", "clock", 6, 4), ("traffic", "bell", 6, 4),
@@ -333,6 +343,7 @@ class IDFM(Plugin):
         async with self._lock:
             cfg = dict(self.config)
             key = str(cfg.get("key") or "").strip()
+            paused = cfg.get("background") is not True and not getattr(self.host, "clients", True)
             now = int(time.time())
             slots = {}
             for i in range(1, 4):
@@ -340,7 +351,10 @@ class IDFM(Plugin):
                                                 for k in ("stop", "line", "direction", "name"))
                 slot = {"name": name[:70], "departures": [], "traffic": [], "updated": None,
                         "traffic_updated": None, "status": "unconfigured", "traffic_status": "no_line",
-                        "disrupted": False, "minutes": None}
+                        "disrupted": False, "minutes": None, "seconds_remaining": None,
+                        "departure_state": "unavailable", "due": False, "soon": False,
+                        "departures_available": False, "traffic_available": False,
+                        "estimated": None, "next_departure_at": None, "next_destination": None}
                 slot.update(line_ref=line, identity=line_identity(line), line_updated=None, line_status="line_disabled", line_board=[],
                             service_status="unknown", direction=direction[:90])
                 slots[str(i)] = slot
@@ -352,21 +366,33 @@ class IDFM(Plugin):
                 if not key:
                     slot.update(status="missing_key", traffic_status="missing_key", line_status="missing_key")
                     continue
+                if paused:
+                    slot.update(status="paused", traffic_status="paused", line_status="paused")
+                    continue
                 if stop:
                     record, error = await self._fetch(key, "stop-monitoring", {"MonitoringRef": stop},
                         lambda data: departures(data, now), now)
                     slot["status"] = error or "empty"
                     if record:
                         slot["updated"], raw = record
+                        healthy = not error and now - slot["updated"] <= 720
+                        slot["departures_available"] = healthy
+                        if healthy:
+                            slot["departure_state"] = "empty"
                         filtered = [row for row in raw if (not line or row["line_ref"].rstrip(":") == line.rstrip(":").casefold())
                                     and (not direction or fold(direction) in fold(row["destination"]))
                                     and row["at"] >= now - 20]
                         slot["departures"] = [{**{k: v for k, v in row.items() if k != "line_ref"},
                                                "identity": line_identity(row["line_ref"] or line)}
                                               for row in filtered[:6]]
-                        if filtered and not error:
-                            slot["status"] = "ok"
-                            slot["minutes"] = max(0, math.ceil((filtered[0]["at"] - now) / 60))
+                        if filtered and healthy:
+                            departure = filtered[0]
+                            seconds = max(0, departure["at"] - now)
+                            urgency = departure_state(seconds)
+                            slot.update(status="ok", minutes=math.ceil(seconds / 60), seconds_remaining=seconds,
+                                        departure_state=urgency, due=urgency == "due", soon=urgency == "soon",
+                                        estimated=departure["estimated"], next_departure_at=departure["at"],
+                                        next_destination=departure["destination"] or None)
                 if line:
                     record, error = await self._fetch(key, "general-message", {"LineRef": line},
                         lambda data: messages(data, now), now)
@@ -375,9 +401,10 @@ class IDFM(Plugin):
                         slot["traffic_updated"], raw = record
                         slot["traffic"] = [m for m in raw if m["until"] is None or m["until"] >= now]
                         disruptive = {m["id"]: m for m in slot["traffic"] if fold(m["channel"]) == "perturbation"}
-                        slot["disrupted"] = bool(disruptive) and not error
-                        slot["service_status"] = line_status(slot["traffic_status"], slot["traffic"])
-                        if not error:
+                        slot["traffic_available"] = not error and now - slot["traffic_updated"] <= 720
+                        if slot["traffic_available"]:
+                            slot["disrupted"] = bool(disruptive)
+                            slot["service_status"] = line_status(slot["traffic_status"], slot["traffic"])
                             first = line not in self._seen
                             seen = self._seen.setdefault(line, set())
                             if cfg.get("alerts") and not first:

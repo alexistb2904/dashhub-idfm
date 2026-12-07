@@ -10,6 +10,8 @@ See your next Métro, RER, train, tram or bus on a Nest Hub, phone or any DashHu
 
 ![The same dashboard in light mode](docs/screenshots/dashboard-light-test.jpg)
 
+![A portrait phone layout showing urgent, soon, and later departures](docs/screenshots/dashboard-portrait-test.jpg)
+
 ![Compact tiles showing a disruption, no reported disruptions, and a service notice](docs/screenshots/status-compact-test.jpg)
 
 ## Widgets
@@ -47,9 +49,25 @@ python scripts/build_line_catalog.py referentiel-des-lignes.json line-catalog.js
 
 - Per-stop departures come from [StopMonitoring](https://prim.iledefrance-mobilites.fr/fr/apis/idfm-ivtr-requete_unitaire), whole-line departures from [Line query](https://prim.iledefrance-mobilites.fr/fr/apis/idfm-ivtr-requete_ligne), and service updates from [GeneralMessage](https://prim.iledefrance-mobilites.fr/fr/apis/idfm-ivtr-info_trafic). Data: Île-de-France Mobilités / PRIM, under the [Mobility License](https://prim.iledefrance-mobilites.fr/fr/licences).
 - The key stays in DashHub's settings on your computer and is sent only to PRIM over HTTPS. The extension doesn't request your location or need a separate backend.
-- DashHub shares a cache across displays and queries PRIM at most every five minutes per stop or route while a display is connected. Three different favourites use about 864 requests per day per API at that rate, before restarts or settings changes. Check your PRIM allowances separately for each API; the line feed is optional and has its own allowance.
+- DashHub shares a cache across displays and queries PRIM at most every five minutes per stop or route while a display is connected, or when background updates are enabled. Three different favourites use about 864 requests per day per API at that rate, before restarts or settings changes. Check your PRIM allowances separately for each API; the line feed is optional and has its own allowance.
 - Cancelled departures are hidden. Scheduled times are labelled when no estimate is available. If a request fails, the last known data is briefly displayed and then expires. Not every stop is covered.
-- For automations, the first favourite exposes `idfm.slots.1.disrupted` and `idfm.slots.1.minutes`. The latter is `null` without a fresh departure. Alerts require a running DashHub instance with a display connected.
+## Automations
+
+In a DashHub automation, use **When conditions become true** (trigger) or add a condition to another trigger. Start paths with `idfm.slots.1.` for favourite 1, or change the number to 2 or 3.
+
+| State | Values |
+| --- | --- |
+| `departure_state` | `due` (30 seconds or less), `soon` (31 seconds to 3 minutes), `later`, `empty` (valid feed with no upcoming departure), `unavailable`. |
+| `due`, `soon` | Boolean state shortcuts. They are false when the feed is unavailable. |
+| `minutes`, `seconds_remaining` | Time to next departure, or `null` without a usable result. |
+| `estimated` | `true` for an estimate, `false` for a scheduled time, `null` without a departure. |
+| `next_destination`, `next_departure_at` | Destination and Unix timestamp in seconds, or `null` when absent. |
+| `departures_available`, `traffic_available` | Whether each feed is currently usable. |
+| `service_status`, `disrupted` | `clear`, `notices`, `disrupted`, or `unknown`; the boolean shortcut is true only for known disruptions. |
+
+Example: when `idfm.slots.1.seconds_remaining <= 180` and `idfm.slots.1.estimated` is true, run your chosen action. For a disruption, use `idfm.slots.1.disrupted` is true. Use **When conditions become true**, not **State changes** on the countdown, to avoid running at each tick.
+
+Automations use the server's poll interval, not the widget's display clock; transit estimates are not exact. Enable **Keep automation data updated without a display** to keep monitoring while DashHub runs with no dashboard open. Otherwise, state becomes unavailable on the next poll and the extension makes no background requests.
 
 ## Test and build
 
@@ -60,8 +78,9 @@ node --check widget.js
 python scripts/build_zip.py
 ```
 
-The tests use simulated PRIM responses. The browser check exercises all six widgets, the actual DashHub theme switch, and distinct line-status icons and colours at compact size. Live data requires your own API key. Regenerate the screenshots with a built DashHub checkout, its server dependencies, and Playwright's Chromium:
+The tests use simulated PRIM responses. The browser check exercises all six widgets in light and dark mode across 13 viewport sizes (320 × 568 to 3840 × 2160), including a portrait layout. Countdown colour marks due (red) and soon (amber); later departures stay neutral. Cached times are muted. Short status and countdown tiles prioritise the live status over the update timestamp. Live data requires your own API key. Regenerate the screenshots with a built DashHub checkout, its server dependencies, and Playwright's Chromium:
 
 ```sh
+python scripts/check_automations.py /path/to/DashHub .
 python scripts/capture_screenshots.py /path/to/DashHub . docs/screenshots
 ```

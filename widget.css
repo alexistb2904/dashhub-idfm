@@ -4,6 +4,8 @@
   --dh-clear: #93dfb2;
   --dh-notice: #f3cb84;
   --dh-disrupted: #ffb1b8;
+  --dh-due: #ffabba;
+  --dh-soon: #f3cb84;
   position: absolute;
   inset: 0;
   display: grid;
@@ -14,13 +16,15 @@
   color: var(--text, inherit);
   text-align: start;
   line-height: 1.24;
-  container-type: inline-size;
+  container-type: size;
 }
 [data-light] .dh-idfm {
   --dh-muted: var(--text-2, #51474a);
   --dh-clear: #125835;
   --dh-notice: #704700;
   --dh-disrupted: #8c1f39;
+  --dh-due: #9c193b;
+  --dh-soon: #754800;
 }
 .dh-idfm-header {
   display: flex;
@@ -59,10 +63,15 @@
 .dh-idfm-rows .dh-idfm-dest, .dh-idfm-dest strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dh-idfm small { display: block; font-size: .74rem; line-height: 1.28; }
 .dh-idfm-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dh-idfm-time[data-urgency=due] { color: var(--dh-due); }
+.dh-idfm-time[data-urgency=soon] { color: var(--dh-soon); }
+.dh-idfm-time[data-urgency=cached] { color: var(--dh-muted); }
 .dh-idfm-compare li { grid-template-columns: minmax(0, 1fr) auto; }
 .dh-idfm-compare strong { display: block; }
 .dh-idfm-traffic li { grid-template-columns: auto minmax(0, 1fr); align-items: start; overflow-wrap: anywhere; }
 .dh-idfm-traffic svg { color: var(--dh-notice); }
+.dh-idfm-traffic [data-status=disrupted] svg { color: var(--dh-disrupted); }
+.dh-idfm-traffic [data-status=unknown] svg { color: var(--dh-muted); }
 .dh-idfm-empty { margin: 0; align-self: center; color: var(--dh-muted); font-size: .85rem; overflow-wrap: anywhere; }
 .dh-idfm footer { font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dh-idfm-next, .dh-idfm-status {
@@ -133,3 +142,13 @@
   .dh-idfm-badge svg { inline-size: .75rem; block-size: .75rem; }
   .dh-idfm .dh-idfm-index { min-inline-size: 1.13rem; block-size: 1.15rem; }
 }
+
+@container (max-height: 105px) {
+  .dh-idfm--next footer, .dh-idfm--status footer { display: none; }
+  .dh-idfm--next .dh-idfm-header, .dh-idfm--status .dh-idfm-header { padding-block-end: .22rem; }
+  .dh-idfm--next .dh-idfm-header span { display: none; }
+  .dh-idfm-status small { display: none; }
+  .dh-idfm-status b { font-size: .85rem; line-height: 1.12; }
+  .dh-idfm-next b { font-size: 1.3rem; }
+}
+.dh-idfm-next, .dh-idfm-status { min-height: 0; max-height: 100%; }

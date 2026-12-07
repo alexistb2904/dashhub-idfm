@@ -204,6 +204,43 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["slots"]["1"]["status"],"offline")
         self.assertTrue(state["slots"]["1"]["departures"])
 
+    async def test_countdown_states_and_automation_fields(self):
+        ext = await self.make(Http(Response(200, timetable(visit("La Défense", 181))),
+                                   Response(200, wrap("GeneralMessageDelivery", "InfoMessage", []))),
+                              {"key": KEY, "stop1": STOP, "line1": LINE})
+        for passed, bucket, seconds in [(0, "later", 181), (1, "soon", 180), (150, "soon", 31),
+                                        (151, "due", 30), (181, "due", 0), (202, "empty", None)]:
+            with patch.object(p.time, "time", return_value=NOW + passed):
+                slot = (await ext.poll())["slots"]["1"]
+            self.assertEqual((slot["departure_state"], slot["seconds_remaining"]), (bucket, seconds))
+            self.assertEqual(slot["soon"], bucket == "soon")
+            self.assertEqual(slot["due"], bucket == "due")
+            self.assertEqual(slot["estimated"], True if seconds is not None else None)
+            self.assertTrue(slot["departures_available"])
+            self.assertTrue(slot["traffic_available"])
+            self.assertEqual(slot["service_status"], "clear")
+            self.assertEqual(slot["next_destination"], "La Défense" if seconds is not None else None)
+        self.assertEqual(len(ext.http.calls), 2)
+
+    async def test_disconnected_retires_state_unless_background_enabled(self):
+        http = Http(Response(200, timetable(visit("La Défense", 20, estimated=False))))
+        ext = await self.make(http, {"key": KEY, "stop1": STOP})
+        ext.host.clients = set()
+        with patch.object(p.time, "time", return_value=NOW):
+            off = (await ext.poll())["slots"]["1"]
+            self.assertEqual(off["status"], "paused")
+            self.assertEqual(http.calls, [])
+            ext.config["background"] = True
+            active = (await ext.poll())["slots"]["1"]
+            self.assertTrue(active["due"])
+            self.assertFalse(active["estimated"])
+            ext.config["background"] = False
+            stale = (await ext.poll())["slots"]["1"]
+            self.assertFalse(stale["due"])
+            self.assertIsNone(stale["seconds_remaining"])
+            self.assertFalse(stale["departures_available"])
+        self.assertEqual(len(http.calls), 1)
+
     async def test_whole_line_opt_in_shared_and_no_stop_required(self):
         http = Http(Response(200, wrap("GeneralMessageDelivery", "InfoMessage", [])),
                     Response(200, route_timetable()))
