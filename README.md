@@ -2,6 +2,18 @@
 
 Check your next train, bus or tram from a DashHub screen. The extension covers lines listed in the Île-de-France Mobilités catalogue: Métro, RER, Transilien and other trains, tram, bus, cable car and funicular. The catalogue tells you where you can look. PRIM determines where live data is available.
 
+## Dashboard preview
+
+These captures show the actual DashHub interface with simulated PRIM responses. They don't say which example lines have coverage today.
+
+![Métro, RER, Transilien, tram, bus, cable car and funicular on the same dashboard](docs/screenshots/transport-modes-test.jpg)
+
+![The departure and comparison widgets on a dark dashboard](docs/screenshots/dashboard-dark-test.jpg)
+
+![The same widgets in light mode](docs/screenshots/dashboard-light-test.jpg)
+
+![Transit widgets on a phone-sized screen](docs/screenshots/dashboard-portrait-test.jpg)
+
 ## Install
 
 1. Use **DashHub 0.3.3 or later**. Download the extension ZIP and import it from **Editor → Extensions → Install from ZIP**.
@@ -14,8 +26,6 @@ New widgets start empty. In a departure widget, open **Line**, type a name or nu
 
 In **Line status**, **Service updates** and **Line departures**, use **Lines → Add** to pick as many lines as you want. Click a chip to remove it. Searching the catalogues doesn't use your PRIM key or quota.
 
-![Setting up a Métro 1 departure widget at Châtelet towards La Défense](docs/screenshots/choose-direction-test.jpg)
-
 ## Pick a widget
 
 | Widget | What it shows |
@@ -26,16 +36,6 @@ In **Line status**, **Service updates** and **Line departures**, use **Lines →
 | Line status | A quick read on disruptions, service notices and coverage for your lines. |
 | Service updates | The messages PRIM publishes for your lines. |
 | Line departures | Next departures at the stops returned by PRIM for one or more lines. Stops are listed alphabetically. |
-
-These captures show the actual DashHub interface with simulated PRIM responses. They don't say which example lines have coverage today.
-
-![Métro, RER, Transilien, tram, bus, cable car and funicular on the same dashboard](docs/screenshots/transport-modes-test.jpg)
-
-![The departure and comparison widgets on a dark dashboard](docs/screenshots/dashboard-dark-test.jpg)
-
-![The same widgets in light mode](docs/screenshots/dashboard-light-test.jpg)
-
-![Transit widgets on a phone-sized screen](docs/screenshots/dashboard-portrait-test.jpg)
 
 ## What traffic status means
 

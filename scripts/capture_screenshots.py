@@ -236,7 +236,6 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 expect(inspector.get_by_role("button", name="Remove RER A")).to_be_visible()
                 expect(p.locator(".save.saved")).to_be_attached()
                 expect(p.locator(".ed-tile .dh-idfm-group")).to_have_count(2, timeout=10000)
-                p.screenshot(path=str(OUT/"widget-settings-test.jpg"), quality=86, animations="disabled")
                 p.locator(".ed-tile").nth(1).click()
                 def pick(field, query, label=None):
                     inspector.get_by_role("button", name=field, exact=True).click(timeout=5000)
@@ -252,7 +251,6 @@ with tempfile.TemporaryDirectory(prefix="idfm-capture-") as data:
                 expect(inspector.get_by_role("button", name="Towards", exact=True)).to_contain_text("La Défense")
                 expect(p.locator(".save.saved")).to_be_attached()
                 expect(p.locator(".ed-tile .dh-idfm--next .dh-idfm-time")).to_be_visible(timeout=14000)
-                p.screenshot(path=str(OUT/"choose-direction-test.jpg"), quality=86, animations="disabled")
                 expect(p.locator(".save.saved")).to_be_attached()
                 p.goto(base + "/?pages=picker")
                 expect(p.locator(".dh-idfm-group")).to_have_count(2, timeout=10000)
