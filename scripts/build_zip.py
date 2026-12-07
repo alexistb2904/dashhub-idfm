@@ -1,0 +1,13 @@
+"""Pack only the files needed by DashHub; never include runtime settings."""
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ("dashhub.json", "plugin.py", "widget.js", "widget.css", "locales/fr.json",
+         "locales/en.json", "README.md", "LICENSE")
+out = ROOT / "dist" / "dashhub-idfm.zip"
+out.parent.mkdir(exist_ok=True)
+with ZipFile(out, "w", ZIP_DEFLATED) as z:
+    for name in FILES:
+        z.write(ROOT / name, "idfm/" + name)
+print(out)

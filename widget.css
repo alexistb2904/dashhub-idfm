@@ -1,0 +1,13 @@
+.dh-idfm{position:absolute;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:.45em;padding:.65em .8em;overflow:hidden;text-align:start;color:var(--text,inherit);line-height:1.2}
+.dh-idfm-header{display:flex;gap:.3em .6em;align-items:baseline;justify-content:space-between;flex-wrap:wrap;font-size:.85em}
+.dh-idfm-header span,.dh-idfm footer,.dh-idfm small{opacity:.72}
+.dh-idfm-header strong{font-size:1.1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.dh-idfm-rows{display:grid;align-content:start;margin:0;padding:0;list-style:none;overflow:auto;overscroll-behavior:contain}
+.dh-idfm-rows li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.5em;align-items:center;padding:.34em 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+.dh-idfm-line{display:inline-grid;place-items:center;min-width:1.6em;padding:.12em .26em;border-radius:.32em;background:color-mix(in srgb,currentColor 13%,transparent);font-size:.8em;font-weight:700}
+.dh-idfm-dest{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dh-idfm-dest small{display:block;font-size:.65em}
+.dh-idfm-rows b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.dh-idfm-rows .dh-idfm-message{display:block;overflow-wrap:anywhere;font-size:.88em}
+.dh-idfm-empty{margin:0;align-self:center;opacity:.82;font-size:.9em}
+.dh-idfm footer{font-size:.64em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
