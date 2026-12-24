@@ -72,7 +72,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual(p.line_identity("IDFM:C01736")[:3], ["N", "train", "00a092"])
         self.assertIsNone(p.line_identity("1"))
         self.assertIsNone(p.line_identity("STIF:Line::C999999:"))
-        self.assertGreater(len(p.LINE_CATALOG), 2000)
+        self.assertGreater(len(p.line_catalog()), 2000)
 
     def test_departures_select_and_sort(self):
         data = timetable(visit("Château de Vincennes",120), visit("La Défense",180),
@@ -162,6 +162,27 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         kept = json.loads((await ext.stops(types.SimpleNamespace(query={"q": "", "keep": chosen}))).text)
         self.assertEqual([x["value"] for x in kept], ["", chosen])
         self.assertEqual(ext.http.calls, [])
+
+    async def test_catalogues_leave_memory_once_the_pickers_rest(self):
+        ext = await self.make(Http(), {})
+        widget = {"id": "sample", "type": "idfm.next", "route": "STIF:Line::C01199:", "stop": "STIF:StopPoint:Q:420561:"}
+        ext.host.deck = {"pages": [{"widgets": [widget]}]}
+        held = lambda: [name for name in p.CATALOGUES if name in ext.__dict__] + ["lines"] * p.line_catalog.cache_info().currsize
+        picker = types.SimpleNamespace(query={"route": widget["route"]})
+        before = (await ext.stops(picker)).text
+        with patch.object(p, "monotonic", return_value=ext._picked + p.PICKER_KEEP - 1):
+            first = await ext.poll()
+            self.assertIn("stop_index", held())
+        with patch.object(p, "monotonic", return_value=ext._picked + p.PICKER_KEEP):
+            await ext.poll()
+            self.assertEqual(held(), [])
+            with patch.object(p, "widget_specs", side_effect=AssertionError("the same widgets were planned again")):
+                await ext.poll()
+            widget["stop"] = "STIF:StopPoint:Q:420562:"
+            second = await ext.poll()
+            self.assertNotEqual(first["widgets"]["sample"]["targets"], second["widgets"]["sample"]["targets"])
+            self.assertEqual(held(), [])
+        self.assertEqual((await ext.stops(picker)).text, before)
 
     async def test_bus_178_uses_the_platform_for_the_selected_terminus(self):
         route = "STIF:Line::C01199:"

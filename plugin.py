@@ -10,7 +10,7 @@ import zlib
 from collections import Counter, defaultdict, deque
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from functools import cached_property
+from functools import cache, cached_property, lru_cache
 from html import unescape
 from pathlib import Path
 from time import monotonic
@@ -30,6 +30,8 @@ else:
 ROOT = "https://prim.iledefrance-mobilites.fr/marketplace"
 INTERVAL = 300
 MAX_BODY = 2 * 1024 * 1024
+PICKER_KEEP = 300
+CATALOGUES = ("stop_index", "stop_search_index", "town_index", "direction_index", "line_options", "guided_routes", "quay_parents")
 STOP = re.compile(r"STIF:Stop(?:Area:SP|Point:Q):[0-9]{1,14}:")
 LINE = re.compile(r"STIF:Line::[A-Za-z0-9_-]{1,30}:")
 
@@ -37,7 +39,8 @@ LINE = re.compile(r"STIF:Line::[A-Za-z0-9_-]{1,30}:")
 LINE_ID = re.compile(r"(?:STIF:Line::|(?:line:)?IDFM:)?(C[0-9]{1,10}):?", re.IGNORECASE)
 
 
-def load_line_catalog():
+@cache
+def line_catalog():
     try:
         data = json.loads(Path(__file__).with_name("line-catalog.json").read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -45,12 +48,10 @@ def load_line_catalog():
         return {}
 
 
-LINE_CATALOG = load_line_catalog()
-
-
+@lru_cache(maxsize=512)
 def line_identity(ref):
     match = LINE_ID.fullmatch(ref.strip())
-    return LINE_CATALOG.get(match[1].upper()) if match else None
+    return line_catalog().get(match[1].upper()) if match else None
 
 
 def obj(x):
@@ -347,7 +348,7 @@ def widget_specs(deck, stops, directions):
             targets = []
             if variant in ("next", "departures", "stops"):
                 code = route_code(widget.get("route"))
-                if code in LINE_CATALOG:
+                if code in line_catalog():
                     lines = (f"STIF:Line::{code}:",)
                     choices = directions().get(code, {})
                     rule = direction_rule(code, widget.get("towards"), choices)
@@ -555,6 +556,7 @@ class IDFM(Plugin):
     private_storage = True
     interval = 20
     always = True
+    reads = ()
     settings = SETTINGS
     credits = [("Île-de-France Mobilités · PRIM", "https://prim.iledefrance-mobilites.fr/")]
     kinds = (("departures", "clock", 6, 4), ("traffic", "bell", 6, 4),
@@ -569,6 +571,8 @@ class IDFM(Plugin):
 
     async def start(self):
         self._lock = asyncio.Lock()
+        self._picked = -PICKER_KEEP
+        self._placed = None, ({}, {})
         self._cache = {}
         self._gate = {}
         self._blocked = {}
@@ -580,6 +584,14 @@ class IDFM(Plugin):
         self._network_plan = {}
         self._effective_forecast = {}
         self._bursts = defaultdict(deque)
+
+    async def stop(self):
+        self._release()
+
+    def _release(self):
+        for name in CATALOGUES:
+            self.__dict__.pop(name, None)
+        line_catalog.cache_clear()
 
     async def configure(self):
         self._seen.clear()
@@ -618,7 +630,7 @@ class IDFM(Plugin):
         path = Path(__file__).with_name("line-details.json.gz")
         details = json.loads(zlib.decompress(path.read_bytes(), 31)) if path.is_file() else {}
         modes = {k: i for i, k in enumerate(MODE)}
-        rows = sorted(LINE_CATALOG.items(), key=lambda row: (
+        rows = sorted(line_catalog().items(), key=lambda row: (
             modes.get(row[1][1], 99), int(n[0]) if (n := re.findall(r"^\d+", row[1][0])) else 99999,
             row[1][0], row[0]))
         names = {}
@@ -657,7 +669,7 @@ class IDFM(Plugin):
             directions = self.direction_index.get(code)
             if not directions:
                 continue
-            label, mode, *_ = LINE_CATALOG[code]
+            label, mode, *_ = line_catalog()[code]
             term = " · ".join(sorted(directions, key=lambda x: -len(directions[x][0]))[:2])
             name = option["label"]
             if mode == "metro":
@@ -666,11 +678,13 @@ class IDFM(Plugin):
         return options
 
     async def lines(self, req):
+        self._picked = monotonic()
         if req and req.query.get("guided") == "1":
             return web.json_response([{"value": "", "label": self.t("idfm.no_selected_line")}, *self.guided_routes])
         return web.json_response(self.line_options)
 
     async def directions(self, req):
+        self._picked = monotonic()
         code = route_code(req.query.get("route"))
         choices = self.direction_index.get(code, {}) if code else {}
         if not choices:
@@ -681,10 +695,12 @@ class IDFM(Plugin):
             [{"value": "", "label": self.t("idfm.all_directions")}])
 
     async def towns(self, _req):
+        self._picked = monotonic()
         return web.json_response([{"value": town, "label": town, "icon": "map-pin"}
                                   for town in sorted(self.town_index, key=fold)])
 
     async def stops(self, req):
+        self._picked = monotonic()
         code = route_code(req.query.get("route"))
         choices = self.direction_index.get(code, {}) if code else {}
         rule = direction_rule(code, req.query.get("towards"), choices)
@@ -962,8 +978,11 @@ class IDFM(Plugin):
             key = str(cfg.get("key") or "").strip()
             paused = cfg.get("background") is not True and not getattr(self.host, "clients", True)
             now = int(time.time())
-            deck = getattr(self.host, "deck", {})
-            targets, widgets = widget_specs(deck, lambda: self.stop_index, lambda: self.direction_index) if deck else ({}, {})
+            deck = getattr(self.host, "deck", None) or {}
+            mine = json.dumps([w for page in deck.get("pages", []) for w in page.get("widgets", []) if str(w.get("type", "")).startswith("idfm.")])
+            if mine != self._placed[0]:
+                self._placed = mine, widget_specs(deck, lambda: self.stop_index, lambda: self.direction_index)
+            targets, widgets = self._placed[1]
             legacy = {}
             for i in range(1, 4):
                 stop, line, direction, name = (str(cfg.get(f"{k}{i}") or "").strip()
@@ -1055,6 +1074,8 @@ class IDFM(Plugin):
             payload = {"slots": slots, "targets": visible, "widgets": {
                 k: {"targets": refs, "items": [automation_view(visible[ref]) for ref in refs]}
                 for k, refs in widgets.items()}}
+            if monotonic() - self._picked >= PICKER_KEEP:
+                self._release()
             if payload != self._snapshot:
                 self._snapshot = payload
                 return payload

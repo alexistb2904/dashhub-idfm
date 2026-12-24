@@ -1,4 +1,4 @@
-const { html, hooks, Icon, now, registerWidget, state, t } = window.DashHub;
+const { html, hooks, Icon, now, registerWidget, live: state = window.DashHub.state, t } = window.DashHub;
 const service = {
   clear: ["check", "idfm.clear"],
   notices: ["bell", "idfm.notices"],
